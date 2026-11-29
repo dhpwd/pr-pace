@@ -8,7 +8,7 @@ import { paceLine } from "../src/pace.js";
 import { dayOf, zoneFormatter } from "../src/time.js";
 import { DEV, OTHER, PKG, Repo, removeDir, tempDir } from "./fixtures.js";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BIN = fileURLToPath(new URL("../bin/pr-pace.js", import.meta.url));
 const root = tempDir();
 after(() => removeDir(root));
@@ -78,18 +78,21 @@ describe("help", () => {
     assert.match(run("--version").stdout, /^\d+\.\d+\.\d+\n$/);
   });
 
-  test("no file the package ships holds an http:// or https:// URL, which Socket flags as possible network access", () => {
+  test("no file under the folders the package ships holds an http:// or https:// URL, which Socket flags as possible network access", () => {
     const shipped = /** @type {string[]} */ (PKG.files).flatMap((folder) =>
-      readdirSync(join(ROOT, folder), { encoding: "utf8", recursive: true })
+      readdirSync(join(REPO_ROOT, folder), {
+        encoding: "utf8",
+        recursive: true,
+      })
         .map((name) => join(folder, name))
-        .filter((path) => statSync(join(ROOT, path)).isFile()),
+        .filter((path) => statSync(join(REPO_ROOT, path)).isFile()),
     );
     assert.ok(
       shipped.includes(join("src", "report", "client.js")),
       shipped.join(", "),
     );
     const found = shipped.flatMap((path) =>
-      readFileSync(join(ROOT, path), "utf8")
+      readFileSync(join(REPO_ROOT, path), "utf8")
         .split("\n")
         .flatMap((text, i) =>
           /https?:\/\//.test(text) ? [`${path}:${i + 1}: ${text.trim()}`] : [],

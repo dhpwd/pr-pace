@@ -27,7 +27,7 @@ export function dayLabel(day) {
 
 ## No URLs in shipped code
 
-**Problem.** Socket's package analysis flags any `http://` or `https://` string in the files npm ships as an external URL the package may fetch at runtime, which reads against the README's statement that pr-pace makes no network requests. The SVG namespace is such a string: `createElementNS` needs it, and an SVG `data:` icon carries it as `xmlns`, though the browser never requests it.
+**Problem.** Socket's package analysis flags an `http://` or `https://` string in a package's code as an external URL the package may fetch at runtime, which reads against the README's statement that pr-pace makes no network requests. The SVG namespace is such a string: `createElementNS` needs it, and an SVG `data:` icon carries it as `xmlns`, though the browser never requests it.
 
 **Solution.** `svgNamespace()` in `client.js` sets a `div`'s `innerHTML` to `<svg></svg>` and reads the new element's `namespaceURI`: the HTML parser puts `<svg>` and everything inside it in the SVG namespace. `main` calls it once and passes the result to `drawChart`, which passes it to every `svg()` call, since an inlined module can't hold a module-level constant. `addTabIcon` builds the tab icon the same way: it draws the mark with `svg()`, `XMLSerializer` writes it out with its `xmlns` declaration, and the result becomes the `data:image/svg+xml,` href of a `<link rel="icon">` the script adds to `document.head`. The template carries no icon link.
 
