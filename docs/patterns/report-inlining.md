@@ -25,6 +25,24 @@ export function dayLabel(day) {
 
 **When to use.** Any code the report runs in the browser.
 
+## No URLs in shipped code
+
+**Problem.** Socket's package analysis flags any `http://` or `https://` string in the files npm ships as an external URL the package may fetch at runtime, which reads against the README's statement that pr-pace makes no network requests. The SVG namespace is such a string: `createElementNS` needs it, and an SVG `data:` icon carries it as `xmlns`, though the browser never requests it.
+
+**Solution.** `svgNamespace()` in `client.js` sets a `div`'s `innerHTML` to `<svg></svg>` and reads the new element's `namespaceURI`: the HTML parser puts `<svg>` and everything inside it in the SVG namespace. `main` calls it once and passes the result to `drawChart`, which passes it to every `svg()` call, since an inlined module can't hold a module-level constant. `addTabIcon` builds the tab icon the same way: it draws the mark with `svg()`, `XMLSerializer` writes it out with its `xmlns` declaration, and the result becomes the `data:image/svg+xml,` href of a `<link rel="icon">` the script adds to `document.head`. The template carries no icon link.
+
+A test in `tests/cli.test.js` fails on any `http://` or `https://` under the folders `package.json`'s `files` lists, comments and help text included. A regex that matches a URL escapes its slashes (`https:\/\/` in `src/scan.js`), which the test doesn't match.
+
+**Anti-pattern.**
+
+```js
+document.createElementNS("http:" + "//www.w3.org/2000/svg", tag);
+```
+
+Splitting the string hides the URL from the scanner and the test without removing it, which is worse than the alert.
+
+**When to use.** Any namespace, link or URL in `bin/` or `src/`.
+
 ## Sharing a rule with the CLI
 
 **Problem.** Some rules apply both in the report and in the CLI's output: a PR's weight, the median, the "30 days" preset, the name an author shows under. A copy on each side can be changed alone with no test failing, and the CLI and the report then disagree.

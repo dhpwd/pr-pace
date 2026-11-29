@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import { paceLine } from "../src/pace.js";
 import { dayOf, zoneFormatter } from "../src/time.js";
 import { DEV, OTHER, PKG, Repo, removeDir, tempDir } from "./fixtures.js";
 
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const BIN = fileURLToPath(new URL("../bin/pr-pace.js", import.meta.url));
 const root = tempDir();
 after(() => removeDir(root));
@@ -75,6 +76,23 @@ describe("help", () => {
     assert.equal(PKG.dependencies, undefined);
     assert.match(readFileSync(BIN, "utf8"), /^#!\/usr\/bin\/env node\n/);
     assert.match(run("--version").stdout, /^\d+\.\d+\.\d+\n$/);
+  });
+
+  test("no file the package ships holds an http:// or https:// URL, which Socket flags as possible network access", () => {
+    const shipped = PKG.files.flatMap((/** @type {string} */ folder) =>
+      readdirSync(join(ROOT, folder), { encoding: "utf8", recursive: true })
+        .map((name) => join(folder, name))
+        .filter((path) => statSync(join(ROOT, path)).isFile()),
+    );
+    assert.ok(shipped.includes(join("src", "report", "client.js")), shipped);
+    const found = shipped.flatMap((/** @type {string} */ path) =>
+      readFileSync(join(ROOT, path), "utf8")
+        .split("\n")
+        .flatMap((text, i) =>
+          /https?:\/\//.test(text) ? [`${path}:${i + 1}: ${text.trim()}`] : [],
+        ),
+    );
+    assert.deepEqual(found, []);
   });
 });
 

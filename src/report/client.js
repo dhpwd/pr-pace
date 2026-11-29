@@ -440,15 +440,48 @@ export function h(tag, attrs = {}, children = []) {
 }
 
 /**
+ * The SVG namespace, read from an element the HTML parser creates rather than
+ * written out – see docs/patterns/report-inlining.md.
+ */
+export function svgNamespace() {
+  const holder = document.createElement("div");
+  holder.innerHTML = "<svg></svg>";
+  return /** @type {string} */ (holder.firstElementChild?.namespaceURI);
+}
+
+/**
+ * @param {string} ns the SVG namespace, from `svgNamespace`
  * @param {string} tag
  * @param {Record<string, string | number>} [attrs]
  */
-export function svg(tag, attrs = {}) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+export function svg(ns, tag, attrs = {}) {
+  const node = /** @type {SVGElement} */ (document.createElementNS(ns, tag));
   for (const [name, value] of Object.entries(attrs)) {
     node.setAttribute(name, String(value));
   }
   return node;
+}
+
+/**
+ * Adds the tab icon, a three-bar mark, as a `data:` URI serialised from SVG
+ * elements, so no file holds the namespace URL.
+ * @param {string} ns the SVG namespace, from `svgNamespace`
+ */
+export function addTabIcon(ns) {
+  const mark = svg(ns, "svg", { viewBox: "0 0 16 16" });
+  mark.append(
+    svg(ns, "path", {
+      fill: "#2a78d6",
+      d: "M2 9h3v6H2zM6.5 5h3v10h-3zM11 2h3v13h-3z",
+    }),
+  );
+  const markup = new XMLSerializer().serializeToString(mark);
+  document.head.append(
+    h("link", {
+      rel: "icon",
+      href: `data:image/svg+xml,${encodeURIComponent(markup)}`,
+    }),
+  );
 }
 
 /**
@@ -558,6 +591,7 @@ export function saveView(key, view) {
 
 /**
  * Draws the bar chart into `container` and wires hover, focus and click.
+ * @param {string} ns the SVG namespace, from `svgNamespace`
  * @param {HTMLElement} container
  * @param {HTMLElement} tooltip
  * @param {{ columns: Column[], series: Series[] }} model
@@ -567,6 +601,7 @@ export function saveView(key, view) {
  * @param {(key: string) => void} onSelect
  */
 export function drawChart(
+  ns,
   container,
   tooltip,
   model,
@@ -605,7 +640,7 @@ export function drawChart(
   const y = (/** @type {number} */ value) =>
     margin.top + plotHeight - (value / ticks.max) * plotHeight;
 
-  const root = svg("svg", {
+  const root = svg(ns, "svg", {
     viewBox: `0 0 ${width} ${height}`,
     height,
     "aria-label": "Bar chart. The PR list below gives the same figures",
@@ -614,7 +649,7 @@ export function drawChart(
   for (let value = 0; value <= ticks.max + 1e-9; value += ticks.step) {
     const ty = y(value);
     root.append(
-      svg("line", {
+      svg(ns, "line", {
         x1: margin.left,
         x2: width - margin.right,
         y1: ty,
@@ -624,7 +659,7 @@ export function drawChart(
         "shape-rendering": "crispEdges",
       }),
     );
-    const label = svg("text", {
+    const label = svg(ns, "text", {
       x: margin.left - 6,
       y: ty + 4,
       "text-anchor": "end",
@@ -648,7 +683,7 @@ export function drawChart(
         const x = centre - groupWidth / 2 + j * (barWidth + 2);
         const top = y(part.value);
         root.append(
-          svg("path", {
+          svg(ns, "path", {
             d: barPath(x, top, barWidth, y(0) - top, barWidth >= 6),
             fill: part.series.colour,
           }),
@@ -682,7 +717,7 @@ export function drawChart(
         base += value;
         if (segmentHeight <= 0) return;
         root.append(
-          svg("path", {
+          svg(ns, "path", {
             d: barPath(
               x,
               top,
@@ -696,7 +731,7 @@ export function drawChart(
       });
     }
     if (i % labelEvery === 0) {
-      const label = svg("text", {
+      const label = svg(ns, "text", {
         x: centre,
         y: height - 8,
         "text-anchor": "middle",
@@ -722,10 +757,10 @@ export function drawChart(
   for (const points of lines) {
     if (points.length === 1) {
       const [cx, cy] = points[0].split(",");
-      root.append(svg("circle", { cx, cy, r: 3, fill: "var(--average)" }));
+      root.append(svg(ns, "circle", { cx, cy, r: 3, fill: "var(--average)" }));
     } else {
       root.append(
-        svg("polyline", {
+        svg(ns, "polyline", {
           points: points.join(" "),
           fill: "none",
           stroke: "var(--average)",
@@ -781,7 +816,7 @@ export function drawChart(
 
   columns.forEach((column, i) => {
     const left = margin.left + i * slot;
-    const hit = svg("rect", {
+    const hit = svg(ns, "rect", {
       class: column.key === selected ? "hit selected" : "hit",
       x: left,
       y: margin.top,
@@ -987,6 +1022,8 @@ export function metaLine(scan, generatedDay) {
  * @param {ScanResult} scan
  */
 export function main(scan) {
+  const ns = svgNamespace();
+  addTabIcon(ns);
   const formatter = zoneFormatter(scan.options.timezone || "UTC");
   /** @type {Row[]} */
   const rows = scan.prs.map((pr) => ({
@@ -1182,6 +1219,7 @@ export function main(scan) {
   const drawChartAndDetails = () => {
     const chart = byId("chart");
     drawChart(
+      ns,
       chart,
       byId("tooltip"),
       model,
