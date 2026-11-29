@@ -446,7 +446,7 @@ export function h(tag, attrs = {}, children = []) {
 export function svgNamespace() {
   const holder = document.createElement("div");
   holder.innerHTML = "<svg></svg>";
-  return /** @type {string} */ (holder.firstElementChild?.namespaceURI);
+  return /** @type {string} */ (holder.children[0].namespaceURI);
 }
 
 /**
@@ -455,7 +455,7 @@ export function svgNamespace() {
  * @param {Record<string, string | number>} [attrs]
  */
 export function svg(ns, tag, attrs = {}) {
-  const node = /** @type {SVGElement} */ (document.createElementNS(ns, tag));
+  const node = document.createElementNS(ns, tag);
   for (const [name, value] of Object.entries(attrs)) {
     node.setAttribute(name, String(value));
   }

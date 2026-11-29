@@ -79,13 +79,16 @@ describe("help", () => {
   });
 
   test("no file the package ships holds an http:// or https:// URL, which Socket flags as possible network access", () => {
-    const shipped = PKG.files.flatMap((/** @type {string} */ folder) =>
+    const shipped = /** @type {string[]} */ (PKG.files).flatMap((folder) =>
       readdirSync(join(ROOT, folder), { encoding: "utf8", recursive: true })
         .map((name) => join(folder, name))
         .filter((path) => statSync(join(ROOT, path)).isFile()),
     );
-    assert.ok(shipped.includes(join("src", "report", "client.js")), shipped);
-    const found = shipped.flatMap((/** @type {string} */ path) =>
+    assert.ok(
+      shipped.includes(join("src", "report", "client.js")),
+      shipped.join(", "),
+    );
+    const found = shipped.flatMap((path) =>
       readFileSync(join(ROOT, path), "utf8")
         .split("\n")
         .flatMap((text, i) =>
