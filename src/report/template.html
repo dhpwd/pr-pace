@@ -29,6 +29,7 @@
         --series-7: #6250d6;
         --series-8: #e34948;
         --series-other: #a3a29b;
+        --pace-earlier: #c3c2b7;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -55,6 +56,7 @@
           --series-7: #9085e9;
           --series-8: #e66767;
           --series-other: #6b6a65;
+          --pace-earlier: #6b6a65;
         }
       }
       * {
@@ -97,6 +99,63 @@
         border-radius: 10px;
         padding: 16px;
         margin-top: 16px;
+      }
+      .pace-body {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px 40px;
+        align-items: flex-end;
+        margin-top: 10px;
+      }
+      .pace-value {
+        font-size: 34px;
+        font-weight: 600;
+        line-height: 1.1;
+      }
+      .pace-unit {
+        color: var(--ink-2);
+        font-size: 15px;
+        font-weight: 500;
+        margin-left: 2px;
+      }
+      .pace-change {
+        color: var(--ink-2);
+        margin-top: 2px;
+      }
+      .pace-windows {
+        flex: 1 1 290px;
+        max-width: 560px;
+        min-width: 0;
+      }
+      .pace-windows .chart {
+        margin-top: 0;
+      }
+      .pace-windows .chart text {
+        font-size: 12px;
+      }
+      .chart .pace-figure {
+        fill: var(--ink-2);
+      }
+      .chart .pace-figure.latest {
+        fill: var(--ink);
+        font-weight: 600;
+      }
+      .pace-caption {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 6px 0 0;
+        text-align: center;
+      }
+      .pace-notes {
+        display: grid;
+        gap: 6px;
+        margin-top: 14px;
+        max-width: 78ch;
+      }
+      .pace-notes .pace-notice {
+        border-top: 1px solid var(--grid);
+        margin-top: 2px;
+        padding-top: 8px;
       }
       .controls {
         display: flex;
@@ -384,6 +443,7 @@
         <h1>PR pace</h1>
         <p class="meta" id="meta"></p>
       </header>
+      <section class="card" id="pace" hidden></section>
       <section class="controls" aria-label="Report controls">
         <div class="control">
           <span class="control-label" id="range-label">Date range</span>

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { describe, test } from "node:test";
 import {
   authorPaceLines,
+  directCommitsLine,
   paceLine,
   paceOf,
   versionRefusal,
@@ -82,7 +83,7 @@ describe("PR pace", () => {
     );
   });
 
-  test("gives the same lines whatever TZ the process runs under, per author too", () => {
+  test("gives the same lines and report windows whatever TZ the process runs under, per author too", () => {
     const scan = scanOf([
       pr({
         author_name: "Old Timer",
@@ -94,9 +95,14 @@ describe("PR pace", () => {
     ]);
     const script = `
       import { authorPaceLines, paceLine } from ${JSON.stringify(new URL("../src/pace.js", import.meta.url).href)};
+      import { paceWindows } from ${JSON.stringify(new URL("../src/report/client.js", import.meta.url).href)};
+      import { zoneFormatter } from ${JSON.stringify(new URL("../src/time.js", import.meta.url).href)};
       const scan = ${JSON.stringify(scan)};
       console.log(paceLine(scan, "1.0.0"));
       console.log(authorPaceLines(scan, "1.0.0").join("\\n"));
+      for (const { range, prs } of paceWindows(scan.prs, "2026-10-19", zoneFormatter(scan.options.timezone), 6)) {
+        console.log(range.from, range.to, prs.length);
+      }
     `;
     const outputs = [
       "UTC",
@@ -115,7 +121,13 @@ describe("PR pace", () => {
       "PR pace 0.5/wk · 30 days to 2026-10-19 · 2 PRs · median 200 lines · pr-pace v1\n" +
         "PR pace · 30 days to 2026-10-19 · pr-pace v1\n" +
         "pace/wk  PRs  median lines  author\n" +
-        "    0.5    2           200  Dev One\n",
+        "    0.5    2           200  Dev One\n" +
+        "2026-04-23 2026-05-22 0\n" +
+        "2026-05-23 2026-06-21 0\n" +
+        "2026-06-22 2026-07-21 0\n" +
+        "2026-07-22 2026-08-20 0\n" +
+        "2026-08-21 2026-09-19 1\n" +
+        "2026-09-20 2026-10-19 2\n",
     );
   });
 
@@ -431,6 +443,42 @@ describe("PR pace per author", () => {
       ),
       [],
     );
+  });
+});
+
+describe("pace's direct-commits line", () => {
+  /** @param {[number, number][]} repos each repo's commits and lines */
+  const line = (repos) =>
+    directCommitsLine({
+      ...scanOf([]),
+      repos: repos.map(([commits, lines]) => ({
+        name: "app",
+        path: "/code/app",
+        branch: "origin/main",
+        prs: 0,
+        direct_commits_ignored: 0,
+        direct_commits_30d: commits,
+        direct_lines_30d: lines,
+        warnings: [],
+      })),
+    });
+
+  test("totals every repo, without thousands separators, and says 1 direct commit and 1 line", () => {
+    assert.equal(
+      line([
+        [1000, 3000],
+        [12, 400],
+      ]),
+      "not counted: 1012 direct commits (3400 lines) in the 30 days to 2026-10-19 – only PRs count, and some may be rebase-merged PRs",
+    );
+    assert.equal(
+      line([
+        [0, 0],
+        [1, 1],
+      ]),
+      "not counted: 1 direct commit (1 line) in the 30 days to 2026-10-19 – only PRs count, and some may be rebase-merged PRs",
+    );
+    assert.equal(line([[0, 0]]), null);
   });
 });
 

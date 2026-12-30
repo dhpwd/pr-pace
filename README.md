@@ -23,7 +23,7 @@ PR pace 69.1/wk · 30 days to 2026-10-19 · 100 PRs · median 500 lines · pr-pa
 
 The second writes a report of your PRs over time to `pr-pace.html` in the current folder and opens it. To cover several repos at once, point either command at the folder that holds them, as in `npx pr-pace pace ~/code`. You need Node 22 or later and git.
 
-![A pr-pace report: summary tiles for PRs, weighted PRs, median PR size, lines changed and revert rate, above a bar chart of weighted PRs per week](https://raw.githubusercontent.com/dhpwd/pr-pace/main/docs/report.png)
+![A pr-pace report: a PR pace card with the latest figure, its change from the previous 30 days and a bar for each of the last six 30-day windows, then summary tiles for PRs, weighted PRs, median PR size, lines changed and revert rate, above a bar chart of weighted PRs per week](https://raw.githubusercontent.com/dhpwd/pr-pace/main/docs/report.png)
 
 pr-pace never sees your code. It asks git for each commit's author, date and message and for how many lines each file gained and lost. It only runs git commands that read, such as `git log`, so it never commits or changes branches or config, and it writes nothing but the report or JSON file you ask for. The one exception is `--fetch`, which runs `git fetch` first. It makes no network requests, needs no token and sends nothing anywhere. It has no dependencies, so `npx` downloads only its own source, which you can read in this repo.
 
@@ -35,7 +35,7 @@ PR count is the obvious measure, but PRs vary hugely in size, so ten 10-line PRs
 
 Any weighting by size can be gamed in two ways: by splitting a change into more PRs or by padding PRs with lines. PR count rewards splitting in full and lines changed rewards padding in full, but under √ each raises the figure only by the square root of the factor: the same 1,000 lines landed as 4 PRs count 2× what they do as 1 PR, and a PR padded to twice its lines counts about 1.4×. The square root also fits the only public data on how work grows with PR size ([Graphite's time-to-merge figures](https://graphite.com/blog/the-ideal-pr-is-50-lines-long)), which put review time at lines to a power of roughly 0.26–0.66, and √ is a power of 0.5. A log weighting would track human effort instead, which shrinks as agents write more of the code.
 
-PR pace measures delivered change (code that landed and stayed) rather than the effort behind it. A PR that was later reverted delivered nothing that stayed, so it counts zero. Its strongest use is comparing yourself with your own history, to see whether a change in how you work shows up in what you land. When you post it, post the whole line, so the window, PR count, median PR size and version go with the figure.
+PR pace measures the change your merged PRs deliver rather than the effort behind it. A PR that was later reverted counts zero, but code that a later change removes or replaces still counts. Its strongest use is comparing yourself with your own history, to see whether a change in how you work shows up in what you land. The [report](#pr-pace-report-path) shows your last six 30-day windows side by side, and how far the figure would move by chance at a steady pace. When you post it, post the whole line, so the window, PR count, median PR size and version go with the figure.
 
 ## How it works
 
@@ -93,6 +93,8 @@ pr-pace pace --from scan.json
 
 Pass `--author` once for each address you commit under, since any `--author` replaces the default. `pace` also takes `--depth`, `--branch` and `--fetch`, as `scan` does. It refuses `--since`, `--until` and `--include-docs`, so every line covers one person's last 30 days and counts lines the same way. It still accepts `--exclude` for generated code the default rules miss, and excluding files can only lower the figure. `--from <scan.json>` prints the line from a saved scan, counting back from the day the scan ran. It refuses a scan made by another major version of pr-pace, since that version counted the PRs and lines by its own rules.
 
+If you pushed commits straight to the default branch in those 30 days, `pace` says on stderr how many it left out, and their lines. That notice isn't part of the line you post.
+
 With `--all-authors`, `pace` prints a table of every author who merged a PR in the last 30 days, highest PR pace first, under a header line with the window and version. Each row's figures are the ones `--author <their email>` would print, as long as every scanned repo's `.mailmap` treats their addresses the same way. A row shows the author's email only where two rows share a name, which is how a person who commits under two addresses shows until the `.mailmap` of each scanned repo joins them (see [PRs opened by coding agents](#prs-opened-by-coding-agents) for an example). The table is for reading: each person posts the line `pace` prints for them. To print it from a saved scan, run `pace --from <scan.json> --all-authors` on a scan made with `scan --all-authors`.
 
 ### `pr-pace scan [path...]`
@@ -114,6 +116,10 @@ pr-pace report ~/code --open
 pr-pace report ~/code --all-authors --open
 pr-pace report --from scan.json --out report.html
 ```
+
+For one person's scan, the report opens with a PR pace card, which the controls below it don't change. It shows PR pace for each of the last six 30-day windows, the latest change and, when the last two windows hold at least 20 PRs with counted lines between them, the range that about nine changes in ten would fall in at a steady pace. A change inside that range fits a steady pace. The newest figure is the one `pace` prints, so the card is left out with the options `pace` refuses or prints a table for: `--since`, `--until`, `--include-docs` and `--all-authors`.
+
+If you pushed commits straight to the default branch in those 30 days, the report says how many it left out and their lines, beside the lines changed in PRs. With `--since` or `--until` it doesn't.
 
 The split by author needs `--all-authors`, which counts every author's PRs for a team view.
 

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -281,6 +288,111 @@ describe("pace", () => {
       assert.ok(days.includes(day), day);
       return " · 30 days to … · ";
     });
+
+  // Two direct commits with counted lines in the window, one with none and one
+  // before it.
+  const pushed = new Repo(join(root, "pushed"));
+  pushed.commit("Initial commit", {
+    date: ago(60),
+    files: { "app.js": "x\n".repeat(50) },
+  });
+  pushed.commit("Tweak config", {
+    date: ago(12),
+    files: { "config.js": "x\n".repeat(1000) },
+  });
+  pushed.commit("Tweak config again", {
+    date: ago(11),
+    files: { "more.js": "x\n".repeat(234) },
+  });
+  pushed.commit("Update notes", {
+    date: ago(10),
+    files: { "notes.md": "x\n".repeat(70) },
+  });
+  const NOTICE =
+    /^pr-pace: not counted: 2 direct commits \(1234 lines\) in the 30 days to (\d{4}-\d{2}-\d{2}) – only PRs count, and some may be rebase-merged PRs\n$/;
+
+  test("says once on stderr how many direct commits it left out, before the share line or table and with stdout unchanged", () => {
+    const first = londonDay();
+    const live = run("pace", pushed.dir, recent.dir);
+    const all = run("pace", pushed.dir, recent.dir, "--all-authors");
+    // No author has a PR in the window, so the notice comes first.
+    const empty = run("pace", pushed.dir, "--all-authors");
+    const none = run("pace", recent.dir);
+    const last = londonDay();
+    for (const result of [live, all]) {
+      assert.equal(result.code, 0, result.stderr);
+      const match = NOTICE.exec(result.stderr);
+      assert.ok(match, result.stderr);
+      assert.ok(match[1] === first || match[1] === last, match[1]);
+    }
+    assert.equal(
+      undated(live.stdout, [first, last]),
+      `PR pace 0.7/wk · 30 days to … · 2 PRs · median 250 lines · ${version}\n`,
+    );
+    assert.equal(all.stdout.trimEnd().split("\n").length, 3);
+    assert.equal(empty.stdout, "");
+    const [notice, note] = empty.stderr.split(/(?<=\n)/);
+    assert.match(notice, NOTICE);
+    assert.match(note, /^pr-pace: no author has a PR merged in the 30 days to/);
+    assert.equal(none.stderr, "");
+
+    // Both streams into one file, to see the order they print in.
+    const others = new Repo(join(root, "others"));
+    others.commit("Initial commit", { author: OTHER, date: ago(20) });
+    others.squash(20, "Add their thing", { author: OTHER, date: ago(5) });
+    const log = join(root, "pushed.log");
+    const fd = openSync(log, "w");
+    spawnSync(process.execPath, [BIN, "pace", others.dir, pushed.dir], {
+      stdio: ["ignore", fd, fd],
+    });
+    closeSync(fd);
+    const [warning, after, line] = readFileSync(log, "utf8").split(/(?<=\n)/);
+    assert.match(warning, /^pr-pace: warning: others: no PRs match/);
+    assert.match(after, NOTICE);
+    assert.match(line, /^PR pace 0\.0\/wk · /);
+
+    const file = join(root, "pushed.json");
+    const { stdout: json } = run("scan", pushed.dir);
+    writeFileSync(file, json);
+    const from = run("pace", "--from", file);
+    assert.equal(from.code, 0, from.stderr);
+    assert.match(from.stderr, NOTICE);
+    assert.equal(from.stdout, `${paceLine(JSON.parse(json), PKG.version)}\n`);
+  });
+
+  test("scan and report print nothing about direct commits, whose counts are in the JSON and the page", () => {
+    const scanned = run("scan", pushed.dir);
+    assert.equal(scanned.stderr, "");
+    const [counts] = JSON.parse(scanned.stdout).repos;
+    assert.equal(counts.direct_commits_30d, 2);
+    assert.equal(counts.direct_lines_30d, 1234);
+    const out = join(root, "pushed.html");
+    const report = run("report", pushed.dir, "--out", out);
+    assert.match(report.stderr, /^pr-pace: wrote [^\n]*\n$/);
+    assert.match(
+      readFileSync(out, "utf8"),
+      /"direct_commits_30d":2,"direct_lines_30d":1234/,
+    );
+  });
+
+  test("a scan saved before the direct-commit fields still prints its line and builds its report, with no notice", () => {
+    const scan = JSON.parse(run("scan", pushed.dir, recent.dir).stdout);
+    for (const repo of scan.repos) {
+      delete repo.direct_commits_30d;
+      delete repo.direct_lines_30d;
+    }
+    const major = PKG.version.split(".")[0];
+    const file = join(root, "before-fields.json");
+    writeFileSync(file, JSON.stringify({ ...scan, version: `${major}.0.0` }));
+    const line = run("pace", "--from", file);
+    assert.equal(line.code, 0, line.stderr);
+    assert.equal(line.stderr, "");
+    assert.equal(line.stdout, `${paceLine(scan, PKG.version)}\n`);
+    const out = join(root, "before-fields.html");
+    const report = run("report", "--from", file, "--out", out);
+    assert.equal(report.code, 0, report.stderr);
+    assert.doesNotMatch(readFileSync(out, "utf8"), /"direct_commits_30d":/);
+  });
 
   test("prints the share line for the 30 days to today, with the package's major version", () => {
     const first = londonDay();

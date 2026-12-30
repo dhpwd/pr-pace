@@ -2,7 +2,14 @@ import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { authorPaceLines, paceLine, paceOf, versionRefusal } from "./pace.js";
+import {
+  authorPaceLines,
+  directCommitsLine,
+  isScanVersion,
+  paceLine,
+  paceOf,
+  versionRefusal,
+} from "./pace.js";
 import { renderReport } from "./report.js";
 import { scan, VERSION } from "./scan.js";
 import { addDays, isDay, startOfDay, zoneFormatter } from "./time.js";
@@ -197,10 +204,6 @@ const COMMANDS = {
 
 const TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i;
-
-// A semver package version, so the npx command that pace --from suggests for
-// another major's scan can hold nothing from the file but a version.
-const PACKAGE_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
 /**
  * Turns a --since or --until value into an epoch-ms bound: inclusive for
@@ -414,12 +417,7 @@ function runPace(values, positionals) {
     // Checked first, as another major's options may not mean what the checks
     // below expect.
     const { version, options } = result;
-    if (
-      version !== undefined &&
-      (typeof version !== "string" || !PACKAGE_VERSION.test(version))
-    ) {
-      throw notAScan(file);
-    }
+    if (!isScanVersion(version)) throw notAScan(file);
     const refusal = versionRefusal(file, version, VERSION);
     if (refusal !== null) throw new Error(refusal);
     if (options.since !== null || options.until !== null) {
@@ -456,6 +454,9 @@ function runPace(values, positionals) {
     result = scan(scanOptions(values, positionals));
     printWarnings(result);
   }
+  // Before the share line, so that stays the last line printed.
+  const direct = directCommitsLine(result);
+  if (direct !== null) process.stderr.write(`pr-pace: ${direct}\n`);
   if (!values["all-authors"]) {
     process.stdout.write(`${paceLine(result, VERSION)}\n`);
     return;

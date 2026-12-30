@@ -376,6 +376,119 @@ describe("reverts", () => {
   });
 });
 
+describe("direct commits in the 30 days to the run day", () => {
+  /** @param {number} n */
+  const lines = (n) => "x\n".repeat(n);
+  /** @param {import('../src/scan.js').ScanResult} result */
+  const tallies = (result) =>
+    result.repos.map((repo) => [
+      repo.direct_commits_ignored,
+      repo.direct_commits_30d,
+      repo.direct_lines_30d,
+    ]);
+
+  test("counts the author's direct commits with counted lines, a git revert included, and totals those lines", () => {
+    const repo = newRepo();
+    repo.commit("Initial commit", {
+      files: {
+        ".gitattributes": "gen/** linguist-generated\n",
+        "old.js": lines(9),
+      },
+      date: "2026-09-17T23:59:59Z",
+    });
+    // The window's first instant.
+    repo.commit("Tweak config", {
+      files: { "a.js": lines(20), "notes.md": lines(5) },
+      date: "2026-09-18T00:00:00Z",
+    });
+    repo.commit("Update notes", {
+      files: { "notes.md": lines(50) },
+      date: "2026-09-20T10:00:00Z",
+    });
+    repo.commit("Regenerate client", {
+      files: { "gen/client.js": lines(30) },
+      date: "2026-09-21T10:00:00Z",
+    });
+    repo.commit("Someone else's tweak", {
+      files: { "b.js": lines(40) },
+      author: OTHER,
+      date: "2026-09-22T10:00:00Z",
+    });
+    const reverted = repo.squash(1, "Add caching", {
+      files: { "cache.js": lines(6) },
+      date: "2026-09-23T10:00:00Z",
+    });
+    repo.commit(
+      `Revert "Add caching (#1)"\n\nThis reverts commit ${reverted}.`,
+      { files: { "cache.js": null }, date: "2026-10-17T19:00:00Z" },
+    );
+    assert.deepEqual(tallies(scanRepo(repo)), [[5, 2, 26]]);
+    // Docs count under --include-docs, and generated files still don't.
+    assert.deepEqual(tallies(scanRepo(repo, { includeDocs: true })), [
+      [5, 3, 76],
+    ]);
+    assert.deepEqual(tallies(scanRepo(repo, { exclude: ["a.js"] })), [
+      [5, 1, 6],
+    ]);
+    assert.deepEqual(tallies(scanRepo(repo, { allAuthors: true })), [
+      [6, 3, 66],
+    ]);
+  });
+
+  test("a repo with only direct commits still leaves out its linguist-generated files", () => {
+    const repo = newRepo();
+    repo.commit("Initial commit", {
+      files: {
+        ".gitattributes": "gen/** linguist-generated\n",
+        "gen/client.js": lines(30),
+        "app.js": lines(3),
+      },
+      date: "2026-10-01T10:00:00Z",
+    });
+    assert.deepEqual(tallies(scanRepo(repo)), [[1, 1, 4]]);
+  });
+
+  test("the window ends on the run day in the scan's timezone, as PR pace's does", () => {
+    const repo = newRepo();
+    repo.commit("Initial commit", {
+      files: { "a.js": lines(1) },
+      date: "2026-09-18T10:00:00Z",
+    });
+    // 00:30 on 18th October in Kolkata, so the window starts on 19th September.
+    const now = Date.UTC(2026, 9, 17, 19);
+    const kolkata = scanRepo(repo, { now, timeZone: "Asia/Kolkata" });
+    assert.equal(paceOf(kolkata).today, "2026-10-18");
+    assert.deepEqual(tallies(kolkata), [[1, 0, 0]]);
+    assert.deepEqual(tallies(scanRepo(repo, { now })), [[1, 1, 1]]);
+  });
+
+  test("a commit in two clones counts once, a skipped repo has 0, and a scan with dates leaves both fields out", () => {
+    const folder = join(root, "direct-clones");
+    const first = new Repo(join(folder, "one"));
+    first.commit("Initial commit", {
+      files: { "a.js": lines(8) },
+      date: "2026-10-01T10:00:00Z",
+    });
+    first.git("clone", "-q", first.dir, join(folder, "two"));
+    new Repo(join(folder, "zero-commits"));
+    const options = scanOptions([folder], { allAuthors: true });
+    assert.deepEqual(tallies(scan(options)), [
+      [1, 1, 8],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]);
+    for (const bound of [
+      { since: "2026-09-01", sinceMs: Date.UTC(2026, 8, 1) },
+      { until: "2026-10-16", untilMs: Date.UTC(2026, 9, 17) },
+    ]) {
+      for (const repo of scan({ ...options, ...bound }).repos) {
+        assert.ok(!("direct_commits_30d" in repo));
+        assert.ok(!("direct_lines_30d" in repo));
+      }
+    }
+  });
+});
+
 describe("default branch", () => {
   test("origin/HEAD's target wins over local main", () => {
     const repo = newRepo();
@@ -1590,10 +1703,18 @@ describe("JSON output", () => {
         [1, "2026-03-03T09:00:00+00:00"],
       ],
     );
-    assert.deepEqual(
-      scanRepo(repo, { exclude: ["*.snap", "src/gen"] }).options.exclude,
-      ["*.snap", "src/gen"],
-    );
+    const unbounded = scanRepo(repo, { exclude: ["*.snap", "src/gen"] });
+    assert.deepEqual(unbounded.options.exclude, ["*.snap", "src/gen"]);
+    assert.deepEqual(Object.keys(unbounded.repos[0]), [
+      "name",
+      "path",
+      "branch",
+      "prs",
+      "direct_commits_ignored",
+      "direct_commits_30d",
+      "direct_lines_30d",
+      "warnings",
+    ]);
   });
 });
 
