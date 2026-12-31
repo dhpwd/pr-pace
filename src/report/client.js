@@ -9,12 +9,14 @@ import {
   parseDay,
   periodOf,
   periodsBetween,
+  startOfDay,
   zoneFormatter,
 } from "../time.js";
 
 /**
  * @typedef {import('../scan.js').ScanResult} ScanResult
  * @typedef {import('../scan.js').PrResult} PrResult
+ * @typedef {import('../scan.js').RepoResult} RepoResult
  * @typedef {import('../time.js').Period} Period
  * @typedef {'prs' | 'weighted' | 'median' | 'lines' | 'reverts'} Metric
  * @typedef {'none' | 'repo' | 'author'} Split
@@ -26,6 +28,9 @@ import {
  * @typedef {{ count: number, weighted: number, median: number | null, lines: number, reverted: number }} Totals
  * @typedef {{ series: Series, totals: Totals, value: number | null }} Part
  * @typedef {{ key: string, rows: Row[], totals: Totals, value: number | null, parts: Part[], average: number | null }} Column
+ * @typedef {{ range: Range, prs: PrResult[], weighted: number, pace: number }} PaceWindow prs are those PR pace counts, and weighted their unrounded sum
+ * @typedef {{ end: string, pace: number | null }} PaceBar a window by its last day, with null for one that starts before the PR history
+ * @typedef {{ bars: PaceBar[], change: string | null, notes: string[] }} PaceBlock
  *
  * @typedef {object} MetricDef
  * @property {string} label the control option, chart title, tile label and single-series legend entry, and weighted PRs' PR list column header
@@ -69,7 +74,7 @@ export function medianLines(rows) {
 
 /**
  * Totals over the counted PRs: revert PRs are left out of every figure.
- * @param {Row[]} rows
+ * @param {Pick<Row, "is_revert" | "reverted_by" | "lines">[]} rows
  * @returns {Totals}
  */
 export function totalsOf(rows) {
@@ -201,7 +206,7 @@ export function metrics() {
  */
 export function presetRange(preset, bounds) {
   const to = bounds.generatedDay;
-  if (preset === "30d") return { from: addDays(to, -29), to };
+  if (preset === "30d") return paceRange(to);
   if (preset === "90d") return { from: addDays(to, -89), to };
   if (preset === "12m") return { from: addDays(addMonths(to, -12), 1), to };
   return { from: bounds.firstDay, to: bounds.endDay };
@@ -215,6 +220,208 @@ export function presetRange(preset, bounds) {
 export function previousRange(range) {
   const length = daysBetween(range.from, range.to) + 1;
   return { from: addDays(range.from, -length), to: addDays(range.from, -1) };
+}
+
+/**
+ * The 30 days to `today`, which PR pace, the direct-commits figures and the
+ * report's "30 days" preset all cover.
+ * @param {string} today the scan's run day
+ * @returns {Range}
+ */
+export function paceRange(today) {
+  return { from: addDays(today, -29), to: today };
+}
+
+/**
+ * The rows merged in `range`, first and last day included.
+ * @param {Row[]} rows
+ * @param {Range} range
+ */
+export function rowsIn(rows, range) {
+  return rows.filter((row) => row.day >= range.from && row.day <= range.to);
+}
+
+/**
+ * Whether an instant falls in `range`, first and last day included.
+ * @param {Range} range
+ * @param {Intl.DateTimeFormat} formatter
+ * @returns {(ms: number) => boolean}
+ */
+export function rangeHolds(range, formatter) {
+  const from = startOfDay(range.from, formatter);
+  const to = startOfDay(addDays(range.to, 1), formatter);
+  return (ms) => ms >= from && ms < to;
+}
+
+/**
+ * PR pace over the last `count` 30-day windows, oldest first, the newest
+ * ending on `today` – see "PR pace" in docs/specs/v1.md. The share line and
+ * the report's block both come from this. It sums in the order `prs` come in,
+ * as a float sum's last bits depend on it and could move a printed figure.
+ * @param {PrResult[]} prs in the scan's order
+ * @param {string} today the scan's run day
+ * @param {Intl.DateTimeFormat} formatter
+ * @param {number} count
+ * @returns {PaceWindow[]}
+ */
+export function paceWindows(prs, today, formatter, count) {
+  /** @type {PaceWindow[]} */
+  const windows = [];
+  let range = paceRange(today);
+  while (windows.length < count) {
+    const holds = rangeHolds(range, formatter);
+    const counted = prs.filter(
+      (pr) =>
+        pr.is_revert === false &&
+        pr.reverted_by === null &&
+        holds(Date.parse(pr.merged_at)),
+    );
+    const weighted = counted.reduce((sum, pr) => sum + weightOf(pr.lines), 0);
+    windows.unshift({
+      range,
+      prs: counted,
+      weighted,
+      pace: (weighted * 7) / 30,
+    });
+    range = previousRange(range);
+  }
+  return windows;
+}
+
+/**
+ * A PR pace figure as the share line prints it.
+ * @param {number} pace
+ */
+export function formatPace(pace) {
+  return pace.toFixed(1);
+}
+
+/**
+ * The central 90% range for the ratio of two windows' PR pace at a steady
+ * pace, or null below the 20 PRs it needs – see "PR pace block" in
+ * docs/specs/v1.md.
+ * @param {PrResult[]} prs the PRs PR pace counts in both windows
+ * @returns {{ low: number, high: number } | null}
+ */
+export function steadyRange(prs) {
+  const sized = prs.filter((pr) => pr.lines > 0);
+  if (sized.length < 20) return null;
+  const { lines, weighted } = totalsOf(sized);
+  const spread = (1.645 * 2 * Math.sqrt(lines / 100)) / weighted;
+  return { low: Math.exp(-spread), high: Math.exp(spread) };
+}
+
+/**
+ * The day of the scan's earliest PR, revert PRs included, or `today` when it
+ * has none before that.
+ * @param {Row[]} rows
+ * @param {string} today
+ */
+export function earliestDay(rows, today) {
+  return rows.reduce((min, row) => (row.day < min ? row.day : min), today);
+}
+
+/**
+ * The PR pace block's figures and lines – see "PR pace block" in
+ * docs/specs/v1.md, which gives the order the cases are checked in.
+ * @param {Row[]} rows every PR in the scan, in its order
+ * @param {string} today the scan's run day
+ * @param {Intl.DateTimeFormat} formatter
+ * @returns {PaceBlock}
+ */
+export function paceBlock(rows, today, formatter) {
+  const windows = paceWindows(rows, today, formatter, 6);
+  const earliest = earliestDay(rows, today);
+  // The newest always shows its figure, so it equals the share line's even
+  // when the first PR is under 30 days old.
+  const bars = windows.map(({ range, pace }) => ({
+    end: range.to,
+    pace: range.to !== today && range.from < earliest ? null : pace,
+  }));
+  const [previous, latest] = windows.slice(-2);
+  if (bars[bars.length - 2].pace === null) {
+    return {
+      bars,
+      change: null,
+      notes: ["Not enough PR history to compare with the previous 30 days."],
+    };
+  }
+
+  const notes = [
+    "Time off, a few large PRs or splitting work into smaller PRs all move this figure, so read it beside PR count, median PR size and lines changed. It can't tell you whether you built more, or why.",
+    "Recent PRs have had less time to be reverted, and the last day is incomplete.",
+  ];
+  if (previous.weighted === 0) return { bars, change: null, notes };
+  const diff = differenceOf(latest.weighted, previous.weighted);
+  const change = `${changeText(diff, percentText(diff, previous.weighted))} vs previous 30 days`;
+  if (latest.weighted === 0) return { bars, change, notes };
+
+  const steady = steadyRange([...previous.prs, ...latest.prs]);
+  const percent = (/** @type {number} */ ratio) =>
+    formatNumber(Math.abs(Math.round((ratio - 1) * 100)));
+  notes.unshift(
+    steady === null
+      ? "Too few PRs in these 60 days to say what a steady pace would give."
+      : `At a steady pace, about nine changes in ten would fall between −${percent(steady.low)}% and +${percent(steady.high)}%. A change inside that range fits a steady pace.`,
+  );
+  return { bars, change, notes };
+}
+
+/**
+ * "12 direct commits (3,400 lines)" for the direct commits left out of the
+ * scan's 30 days, or null when there are none or the scan doesn't record
+ * them.
+ * @param {Pick<RepoResult, "direct_commits_30d" | "direct_lines_30d">[]} repos
+ * @param {(n: number) => string} format
+ * @returns {string | null}
+ */
+export function directCommitsText(repos, format) {
+  let commits = 0;
+  let lines = 0;
+  for (const repo of repos) {
+    commits += repo.direct_commits_30d ?? 0;
+    lines += repo.direct_lines_30d ?? 0;
+  }
+  if (commits === 0) return null;
+  return `${format(commits)} direct commit${commits === 1 ? "" : "s"} (${format(lines)} line${lines === 1 ? "" : "s"})`;
+}
+
+/**
+ * The report's direct-commits notice, or null when there's nothing to say.
+ * `pace` says the same on stderr (`directCommitsLine` in src/pace.js). Its PR
+ * lines are the Lines changed tile's on the "30 days" preset.
+ * @param {RepoResult[]} repos
+ * @param {Row[]} rows
+ * @param {string} today the scan's run day
+ * @param {boolean} inBlock whether the PR pace block, which gives the dates, shows above it
+ * @returns {string | null}
+ */
+export function directNotice(repos, rows, today, inBlock) {
+  const direct = directCommitsText(repos, formatNumber);
+  if (direct === null) return null;
+  const { lines } = totalsOf(rowsIn(rows, paceRange(today)));
+  const days = inBlock
+    ? "these 30 days"
+    : `the 30 days to ${dayLabel(today, true)}`;
+  return `Not counted: ${direct} in ${days}, beside ${formatNumber(lines)} line${lines === 1 ? "" : "s"} changed in PRs. Only PRs count, and some may be rebase-merged PRs.`;
+}
+
+/**
+ * What the PR pace card shows.
+ * @param {ScanResult} scan
+ * @param {Row[]} rows
+ * @param {string} today the scan's run day
+ * @param {Intl.DateTimeFormat} formatter
+ * @param {{ block: boolean, notice: boolean }} shows which of the two this scan may have
+ * @returns {{ block: PaceBlock | null, notice: string | null }}
+ */
+export function paceCard(scan, rows, today, formatter, shows) {
+  return {
+    block: shows.block ? paceBlock(rows, today, formatter) : null,
+    notice: shows.notice
+      ? directNotice(scan.repos, rows, today, shows.block)
+      : null,
+  };
 }
 
 /**
@@ -394,6 +601,36 @@ export function formatMetric(value, metric, compact = false) {
   return formatNumber(value, Number.isInteger(value) ? 0 : 1);
 }
 
+/**
+ * How far `value` is from `before`, or 0 when they differ only by a rounding
+ * error. Weighted PRs are float sums whose last bits depend on the order the
+ * PRs were added, so equal totals can differ by one.
+ * @param {number} value
+ * @param {number} before
+ */
+export function differenceOf(value, before) {
+  return Math.abs(value - before) < 1e-9 ? 0 : value - before;
+}
+
+/**
+ * A difference as a whole percentage of `before`, without its direction.
+ * @param {number} diff
+ * @param {number} before
+ */
+export function percentText(diff, before) {
+  return `${formatNumber(Math.abs(diff / before) * 100)}%`;
+}
+
+/**
+ * "▲ 18%", "▼ 18%" or "No change".
+ * @param {number} diff
+ * @param {string} amount the size of the change, as shown
+ */
+export function changeText(diff, amount) {
+  if (diff === 0) return "No change";
+  return `${diff > 0 ? "▲" : "▼"} ${amount}`;
+}
+
 /** @param {number} month 1–12 */
 export function monthName(month) {
   return "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[
@@ -453,12 +690,14 @@ export function svgNamespace() {
  * @param {string} ns the SVG namespace, from `svgNamespace`
  * @param {string} tag
  * @param {Record<string, string | number>} [attrs]
+ * @param {(Node | string)[]} [children]
  */
-export function svg(ns, tag, attrs = {}) {
+export function svg(ns, tag, attrs = {}, children = []) {
   const node = document.createElementNS(ns, tag);
   for (const [name, value] of Object.entries(attrs)) {
     node.setAttribute(name, String(value));
   }
+  node.append(...children);
   return node;
 }
 
@@ -850,6 +1089,150 @@ export function drawChart(
 }
 
 /**
+ * Each bar's height as a fraction of the tallest. A dash has none, and nor
+ * does a figure that prints as 0.0.
+ * @param {PaceBar[]} bars
+ */
+export function paceBarHeights(bars) {
+  const paces = bars.map((bar) =>
+    bar.pace === null || Number(formatPace(bar.pace)) === 0 ? 0 : bar.pace,
+  );
+  const max = Math.max(...paces);
+  return paces.map((pace) => (pace === 0 ? 0 : pace / max));
+}
+
+/**
+ * Draws the PR pace block's bars into `container`: each window's figure above
+ * its bar and its end date below, on one scale from 0.
+ * @param {string} ns the SVG namespace, from `svgNamespace`
+ * @param {HTMLElement} container
+ * @param {PaceBar[]} bars oldest first
+ */
+export function drawPaceBars(ns, container, bars) {
+  const width = container.clientWidth;
+  const slot = width / bars.length;
+  const barWidth = Math.min(46, slot * 0.65);
+  const plotTop = 22;
+  const plotHeight = 60;
+  const baseline = plotTop + plotHeight;
+  const height = baseline + 20;
+  const heights = paceBarHeights(bars);
+  const figure = (/** @type {PaceBar} */ bar) =>
+    bar.pace === null ? "–" : formatPace(bar.pace);
+  const root = svg(ns, "svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    height,
+    role: "img",
+    "aria-label": bars
+      .map((bar) => `30 days to ${dayLabel(bar.end, false)}: ${figure(bar)}`)
+      .join(", "),
+  });
+  bars.forEach((bar, i) => {
+    const left = i * slot;
+    const centre = left + slot / 2;
+    const latest = i === bars.length - 1;
+    root.append(
+      svg(
+        ns,
+        "text",
+        {
+          class: latest ? "pace-figure latest" : "pace-figure",
+          x: centre,
+          y: 12,
+          "text-anchor": "middle",
+        },
+        [figure(bar)],
+      ),
+      svg(ns, "line", {
+        x1: left + 3,
+        x2: left + slot - 3,
+        y1: baseline,
+        y2: baseline,
+        stroke: "var(--axis)",
+        "stroke-width": 1,
+        "shape-rendering": "crispEdges",
+      }),
+      svg(ns, "text", { x: centre, y: height - 4, "text-anchor": "middle" }, [
+        dayLabel(bar.end, false),
+      ]),
+    );
+    if (heights[i] === 0) return;
+    const barHeight = heights[i] * plotHeight;
+    root.append(
+      svg(ns, "path", {
+        d: barPath(
+          centre - barWidth / 2,
+          baseline - barHeight,
+          barWidth,
+          barHeight,
+          true,
+        ),
+        fill: latest ? "var(--series-1)" : "var(--pace-earlier)",
+      }),
+    );
+  });
+  container.replaceChildren(root);
+}
+
+/**
+ * Fills the PR pace card, or leaves it hidden when it has nothing to show.
+ * @param {string} ns the SVG namespace, from `svgNamespace`
+ * @param {{ block: PaceBlock | null, notice: string | null }} card
+ * @param {string} today the scan's run day
+ * @returns {() => void} redraws the block's bars to the card's width
+ */
+export function drawPaceCard(ns, { block, notice }, today) {
+  const section = byId("pace");
+  if (block === null && notice === null) return () => {};
+  section.hidden = false;
+  const noticeLine =
+    notice === null ? [] : [h("p", { class: "note pace-notice" }, [notice])];
+  if (block === null) {
+    section.setAttribute("aria-label", "Direct commits not counted");
+    section.append(...noticeLine);
+    return () => {};
+  }
+  section.setAttribute(
+    "aria-label",
+    "PR pace over the last six 30-day windows",
+  );
+  const chart = h("div", { class: "chart" });
+  const latest = block.bars[block.bars.length - 1].pace ?? 0;
+  section.append(
+    h("div", { class: "chart-head" }, [
+      h("h2", {}, ["PR pace"]),
+      h("p", { class: "note" }, [
+        `All scanned repos · 30 days to ${dayLabel(today, true)}`,
+      ]),
+    ]),
+    h("div", { class: "pace-body" }, [
+      h("div", {}, [
+        h("div", { class: "pace-value" }, [
+          formatPace(latest),
+          h("span", { class: "pace-unit" }, ["/wk"]),
+        ]),
+        ...(block.change === null
+          ? []
+          : [h("div", { class: "pace-change" }, [block.change])]),
+      ]),
+      h("div", { class: "pace-windows" }, [
+        chart,
+        h("p", { class: "pace-caption" }, [
+          "PR pace per week in each 30-day window, by end date",
+        ]),
+      ]),
+    ]),
+    h("div", { class: "pace-notes" }, [
+      ...block.notes.map((note) => h("p", { class: "note" }, [note])),
+      ...noticeLine,
+    ]),
+  );
+  const drawBars = () => drawPaceBars(ns, chart, block.bars);
+  drawBars();
+  return drawBars;
+}
+
+/**
  * Lists a period's counted PRs, with totals that match its bar.
  * @param {Column | null} column
  * @param {Period} period
@@ -946,9 +1329,7 @@ export function drawTiles(current, previous, previousLabel) {
     const delta = h("div", { class: "tile-delta" });
     const before = previous ? def.value(previous) : null;
     if (previous && value !== null && before !== null) {
-      // Weighted PRs are float sums whose last bits depend on the order the
-      // PRs were added, so equal totals can differ by a rounding error.
-      const diff = Math.abs(value - before) < 1e-9 ? 0 : value - before;
+      const diff = differenceOf(value, before);
       const tone =
         diff === 0 || def.tone === "none"
           ? ""
@@ -961,13 +1342,10 @@ export function drawTiles(current, previous, previousLabel) {
       } else if (before === 0) {
         text = `${formatMetric(Math.abs(diff), metric)}`;
       } else {
-        text = `${formatNumber(Math.abs(diff / before) * 100)}%`;
+        text = percentText(diff, before);
       }
-      const arrow = diff > 0 ? "▲ " : diff < 0 ? "▼ " : "";
       delta.append(
-        h("span", tone ? { class: tone } : {}, [
-          diff === 0 ? "No change" : `${arrow}${text}`,
-        ]),
+        h("span", tone ? { class: tone } : {}, [changeText(diff, text)]),
         ` vs ${previousLabel}`,
       );
     }
@@ -1020,8 +1398,10 @@ export function metaLine(scan, generatedDay) {
 
 /**
  * @param {ScanResult} scan
+ * @param {{ block: boolean, notice: boolean }} shows what the PR pace card may
+ * show, which `renderReport` in src/report.js decides
  */
-export function main(scan) {
+export function main(scan, shows) {
   const ns = svgNamespace();
   addTabIcon(ns);
   const formatter = zoneFormatter(scan.options.timezone || "UTC");
@@ -1038,14 +1418,10 @@ export function main(scan) {
         ? value
         : dayOf(Date.parse(value), formatter);
   const generatedDay = dayOf(Date.parse(scan.generated_at), formatter);
-  const earliest = rows.reduce(
-    (min, row) => (row.day < min ? row.day : min),
-    generatedDay,
-  );
   const sinceDay = boundDay(scan.options.since);
   const bounds = {
     generatedDay,
-    firstDay: sinceDay ?? earliest,
+    firstDay: sinceDay ?? earliestDay(rows, generatedDay),
     endDay: boundDay(scan.options.until) ?? generatedDay,
   };
   const allowAuthorSplit = Boolean(scan.options.all_authors);
@@ -1091,6 +1467,12 @@ export function main(scan) {
   let model = { columns: [], series: [] };
 
   byId("meta").textContent = metaLine(scan, generatedDay);
+  // The controls don't change this card, so only a resize redraws its bars.
+  const redrawPace = drawPaceCard(
+    ns,
+    paceCard(scan, rows, generatedDay, formatter, shows),
+    generatedDay,
+  );
 
   /**
    * @param {string} id
@@ -1265,9 +1647,7 @@ export function main(scan) {
       `Repos (${repoNames.length - repoNames.filter((name) => hidden.has(name)).length} of ${repoNames.length})`;
 
     const visible = rows.filter((row) => !hidden.has(row.repo));
-    const inRange = (/** @type {Range} */ r) =>
-      visible.filter((row) => row.day >= r.from && row.day <= r.to);
-    const current = inRange(range);
+    const current = rowsIn(visible, range);
 
     const prev = view.preset === "all" ? null : previousRange(range);
     const comparable =
@@ -1282,7 +1662,7 @@ export function main(scan) {
             : `previous ${daysBetween(range.from, range.to) + 1} days`;
     drawTiles(
       totalsOf(current),
-      comparable && prev ? totalsOf(inRange(prev)) : null,
+      comparable && prev ? totalsOf(rowsIn(visible, prev)) : null,
       lengthLabel,
     );
 
@@ -1345,6 +1725,7 @@ export function main(scan) {
     pending = true;
     requestAnimationFrame(() => {
       pending = false;
+      redrawPace();
       drawChartAndDetails();
     });
   });

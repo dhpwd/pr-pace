@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { paceLine } from "../src/pace.js";
 import { renderReport } from "../src/report.js";
 import {
   assignSeries,
@@ -10,12 +11,18 @@ import {
   metaLine,
   metrics,
   niceTicks,
+  paceBarHeights,
+  paceBlock,
+  paceCard,
   presetRange,
   previousRange,
   saveView,
+  steadyRange,
   totalsOf,
   viewKey,
 } from "../src/report/client.js";
+import { zoneFormatter } from "../src/time.js";
+import { PKG } from "./fixtures.js";
 
 let shaCounter = 0;
 
@@ -420,6 +427,345 @@ describe("report figures", () => {
   });
 });
 
+describe("PR pace block", () => {
+  const TODAY = "2026-10-19";
+  const UTC = zoneFormatter("UTC");
+  const ADVICE =
+    "Time off, a few large PRs or splitting work into smaller PRs all move this figure, so read it beside PR count, median PR size and lines changed. It can't tell you whether you built more, or why.";
+  const LAST_DAY =
+    "Recent PRs have had less time to be reverted, and the last day is incomplete.";
+  const TOO_FEW =
+    "Too few PRs in these 60 days to say what a steady pace would give.";
+  const TOO_LITTLE_HISTORY =
+    "Not enough PR history to compare with the previous 30 days.";
+
+  /**
+   * @param {string} day
+   * @param {Partial<import('../src/report/client.js').Row>} [fields]
+   */
+  const on = (day, fields) =>
+    row({ day, merged_at: `${day}T10:00:00+00:00`, lines: 100, ...fields });
+  /**
+   * @param {number} count
+   * @param {string} day
+   */
+  const many = (count, day) => Array.from({ length: count }, () => on(day));
+  /** @param {import('../src/report/client.js').Row[]} rows */
+  const block = (rows) => paceBlock(rows, TODAY, UTC);
+  /** @param {import('../src/report/client.js').Row[]} rows */
+  const paces = (rows) => block(rows).bars.map((bar) => bar.pace);
+  /** A PR on the first day of the oldest window, so none shows a dash. */
+  const oldest = on("2026-04-23");
+
+  /**
+   * @param {import('../src/report/client.js').Row[]} rows
+   * @param {Partial<import('../src/scan.js').RepoResult>[]} [repos]
+   * @returns {import('../src/scan.js').ScanResult}
+   */
+  const scanOf = (rows, repos = [{}]) => ({
+    version: PKG.version,
+    generated_at: `${TODAY}T12:00:00+00:00`,
+    options: {
+      authors: ["dev@example.com"],
+      all_authors: false,
+      include_docs: false,
+      exclude: [],
+      since: null,
+      until: null,
+      timezone: "UTC",
+    },
+    repos: repos.map((fields) => ({
+      name: "app",
+      path: "/code/app",
+      branch: "origin/main",
+      prs: rows.length,
+      direct_commits_ignored: 0,
+      warnings: [],
+      ...fields,
+    })),
+    prs: rows,
+  });
+
+  test("covers six 30-day windows to the run day, oldest first, each beside the next", () => {
+    const rows = [
+      on("2026-04-23"),
+      on("2026-05-22"),
+      on("2026-05-23"),
+      on("2026-09-19", { lines: 400 }),
+      on("2026-09-20", { lines: 900 }),
+      on(TODAY),
+    ];
+    assert.deepEqual(block(rows).bars, [
+      { end: "2026-05-22", pace: (2 * 7) / 30 },
+      { end: "2026-06-21", pace: (1 * 7) / 30 },
+      { end: "2026-07-21", pace: 0 },
+      { end: "2026-08-20", pace: 0 },
+      { end: "2026-09-19", pace: (2 * 7) / 30 },
+      { end: TODAY, pace: (4 * 7) / 30 },
+    ]);
+  });
+
+  test("the newest window is the share line's figure, with reverted and revert PRs left out and a first PR under 30 days old", () => {
+    const recent = [
+      on("2026-10-01", { lines: 154 }),
+      on("2026-10-02", { lines: 333 }),
+      on("2026-10-05", { lines: 5000, reverted_by: "abc" }),
+      on("2026-10-06", { lines: 5000, is_revert: true }),
+      on("2026-10-07", { lines: 77 }),
+    ];
+    for (const rows of [recent, [oldest, ...recent]]) {
+      const { bars } = block(rows);
+      const figure = bars[5].pace?.toFixed(1);
+      assert.equal(figure, "0.9");
+      assert.ok(
+        paceLine(scanOf(rows), PKG.version).startsWith(`PR pace ${figure}/wk`),
+      );
+    }
+  });
+
+  test("an empty window within the history is 0, and an earlier one that starts before the first PR is a dash, revert PRs included in the history", () => {
+    // The first PR is a day into the window ending 21st July.
+    const late = [on("2026-06-23"), on(TODAY)];
+    assert.deepEqual(paces(late), [null, null, null, 0, 0, 7 / 30]);
+    const exact = [on("2026-06-22", { is_revert: true }), on(TODAY)];
+    assert.deepEqual(paces(exact), [null, null, 0, 0, 0, 7 / 30]);
+    assert.deepEqual(paces([]), [null, null, null, null, null, 0]);
+  });
+
+  test("bars share one scale from 0 to the highest, with none for a dash or a figure that prints as 0.0", () => {
+    /** @param {(number | null)[]} values */
+    const heights = (values) =>
+      paceBarHeights(values.map((pace) => ({ end: TODAY, pace })));
+    assert.deepEqual(
+      heights([null, 0, 0.04, 2, 5, 10]),
+      [0, 0, 0, 0.2, 0.5, 1],
+    );
+    assert.deepEqual(
+      heights([null, null, null, 0, 0.02, 0.04]),
+      [0, 0, 0, 0, 0, 0],
+    );
+  });
+
+  test("the steady-pace range follows its formula, needing 20 PRs with lines", () => {
+    const rounded = (
+      /** @type {import('../src/report/client.js').Row[]} */ prs,
+    ) => {
+      const range = steadyRange(prs);
+      return range && [range.low.toFixed(3), range.high.toFixed(3)];
+    };
+    const forty = many(40, TODAY);
+    assert.deepEqual(rounded(forty), ["0.594", "1.682"]);
+    assert.deepEqual(
+      rounded([...forty.slice(1), on(TODAY, { lines: 10000 })]),
+      ["0.453", "2.207"],
+    );
+    const docsOnly = on(TODAY, { lines: 0 });
+    assert.equal(rounded([...many(19, TODAY), docsOnly]), null);
+    assert.deepEqual(
+      rounded([...many(20, TODAY), docsOnly]),
+      rounded(many(20, TODAY)),
+    );
+  });
+
+  test("a change shows with its steady-pace range, whether inside it or outside", () => {
+    const range =
+      "At a steady pace, about nine changes in ten would fall between −41% and +68%. A change inside that range fits a steady pace.";
+    /**
+     * @param {number} before
+     * @param {number} latest
+     */
+    const change = (before, latest) => {
+      const { change, notes } = block([
+        oldest,
+        ...many(before, "2026-09-01"),
+        ...many(latest, "2026-10-01"),
+      ]);
+      assert.deepEqual(notes, [range, ADVICE, LAST_DAY]);
+      return change;
+    };
+    assert.equal(change(20, 20), "No change vs previous 30 days");
+    assert.equal(change(18, 22), "▲ 22% vs previous 30 days");
+    assert.equal(change(22, 18), "▼ 18% vs previous 30 days");
+    assert.equal(change(10, 30), "▲ 200% vs previous 30 days");
+  });
+
+  test("equal sums that differ by a float rounding error are no change", () => {
+    const sizes = [154, 333, 77, 12, 981];
+    const { change } = block([
+      oldest,
+      ...sizes.map((lines) => on("2026-09-01", { lines })),
+      ...sizes.toReversed().map((lines) => on("2026-10-01", { lines })),
+    ]);
+    assert.equal(change, "No change vs previous 30 days");
+  });
+
+  test("the cases are checked in order: missing history, a previous window at 0, the latest at 0, then too few PRs", () => {
+    /** @param {import('../src/report/client.js').Row[]} rows */
+    const lines = (rows) => {
+      const { change, notes } = block(rows);
+      return { change, notes };
+    };
+    // The previous window starts on 21st August, a day before the first PR,
+    // and holds enough PRs for a range.
+    assert.deepEqual(
+      lines([...many(20, "2026-08-22"), ...many(20, "2026-10-01")]),
+      { change: null, notes: [TOO_LITTLE_HISTORY] },
+    );
+    // Missing history comes before a previous window at 0.
+    assert.deepEqual(lines([]), { change: null, notes: [TOO_LITTLE_HISTORY] });
+    // The previous window is empty, then holds only a docs-only PR, and the
+    // latest has enough PRs for a range or is empty too.
+    const none = { change: null, notes: [ADVICE, LAST_DAY] };
+    assert.deepEqual(lines([oldest, ...many(20, "2026-10-01")]), none);
+    assert.deepEqual(
+      lines([
+        oldest,
+        on("2026-09-01", { lines: 0 }),
+        ...many(20, "2026-10-01"),
+      ]),
+      none,
+    );
+    assert.deepEqual(lines([oldest]), none);
+    assert.deepEqual(lines([oldest, ...many(20, "2026-09-01")]), {
+      change: "▼ 100% vs previous 30 days",
+      notes: [ADVICE, LAST_DAY],
+    });
+    assert.deepEqual(
+      lines([oldest, ...many(9, "2026-09-01"), ...many(10, "2026-10-01")]),
+      {
+        change: "▲ 11% vs previous 30 days",
+        notes: [TOO_FEW, ADVICE, LAST_DAY],
+      },
+    );
+  });
+
+  /**
+   * What `renderReport` tells the page the card may show.
+   * @param {import('../src/scan.js').ScanResult} scan
+   */
+  const shows = (scan) => {
+    const call = /^main\(.*\), (\{.*\})\);$/m.exec(renderReport(scan));
+    assert.ok(call);
+    return JSON.parse(call[1]);
+  };
+  /**
+   * The card as the page works it out.
+   * @param {import('../src/scan.js').ScanResult} scan
+   */
+  const card = (scan) =>
+    paceCard(
+      scan,
+      /** @type {import('../src/report/client.js').Row[]} */ (scan.prs),
+      TODAY,
+      UTC,
+      shows(scan),
+    );
+  const TWELVE = { direct_commits_30d: 12, direct_lines_30d: 3400 };
+
+  test("the notice totals direct commits over every repo beside the Lines changed tile's 30 days", () => {
+    const rows = [
+      on("2026-09-19", { lines: 7000 }),
+      on("2026-09-20", { lines: 9000 }),
+      on("2026-10-01", { lines: 1500, reverted_by: "abc", repo: "api" }),
+      on("2026-10-02", { lines: 1500, is_revert: true, repo: "api" }),
+      on(TODAY, { lines: 145 }),
+    ];
+    const { from, to } = presetRange("30d", {
+      generatedDay: TODAY,
+      firstDay: TODAY,
+      endDay: TODAY,
+    });
+    const tile = formatMetric(
+      metrics().lines.value(
+        totalsOf(rows.filter((r) => r.day >= from && r.day <= to)),
+      ),
+      "lines",
+    );
+    assert.equal(tile, "10,645");
+    const repos = [
+      { direct_commits_30d: 5, direct_lines_30d: 3000 },
+      { direct_commits_30d: 7, direct_lines_30d: 400 },
+      { direct_commits_30d: 0, direct_lines_30d: 0 },
+    ];
+    assert.equal(
+      card(scanOf(rows, repos)).notice,
+      `Not counted: 12 direct commits (3,400 lines) in these 30 days, beside ${tile} lines changed in PRs. Only PRs count, and some may be rebase-merged PRs.`,
+    );
+    assert.equal(
+      card(
+        scanOf(
+          [on(TODAY, { lines: 1 })],
+          [{ direct_commits_30d: 1, direct_lines_30d: 1 }],
+        ),
+      ).notice,
+      "Not counted: 1 direct commit (1 line) in these 30 days, beside 1 line changed in PRs. Only PRs count, and some may be rebase-merged PRs.",
+    );
+  });
+
+  test("no notice for a count of 0 or a scan without the fields", () => {
+    for (const repo of [{ direct_commits_30d: 0, direct_lines_30d: 0 }, {}]) {
+      const shown = card(scanOf([on(TODAY)], [repo]));
+      assert.equal(shown.notice, null);
+      assert.ok(shown.block);
+    }
+  });
+
+  test("the block is left out for a scan pace --from refuses for one person, and the notice then names its dates", () => {
+    const scan = scanOf([on(TODAY)], [TWELVE]);
+    /** @param {Partial<typeof scan.options>} options */
+    const under = (options) =>
+      card({ ...scan, options: { ...scan.options, ...options } });
+    for (const options of [{ all_authors: true }, { include_docs: true }]) {
+      assert.deepEqual(under(options), {
+        block: null,
+        notice:
+          "Not counted: 12 direct commits (3,400 lines) in the 30 days to 19 Oct 2026, beside 100 lines changed in PRs. Only PRs count, and some may be rebase-merged PRs.",
+      });
+    }
+    // Such a scan leaves the notice's fields out.
+    const bounded = scanOf([on(TODAY)]);
+    for (const options of [{ since: "2026-01-01" }, { until: TODAY }]) {
+      assert.deepEqual(
+        card({ ...bounded, options: { ...bounded.options, ...options } }),
+        { block: null, notice: null },
+      );
+    }
+  });
+
+  test("another major's scan, or one with a malformed version, gets neither the block nor the notice", () => {
+    const scan = scanOf([on(TODAY)], [TWELVE]);
+    const major = Number(PKG.version.split(".")[0]);
+    /** @param {unknown} version */
+    const under = (version) =>
+      card({ ...scan, version: /** @type {string} */ (version) });
+    for (const version of [
+      PKG.version,
+      `${major}.99.0`,
+      // A scan without a version is major 1's.
+      ...(major === 1 ? [undefined] : []),
+    ]) {
+      const { block, notice } = under(version);
+      assert.ok(block, String(version));
+      assert.ok(notice, String(version));
+    }
+    for (const version of [
+      `${major + 1}.0.0`,
+      `${major - 1}.2.3`,
+      `v${PKG.version}`,
+      String(major),
+      major,
+      "",
+      null,
+    ]) {
+      assert.deepEqual(
+        under(version),
+        { block: null, notice: null },
+        String(version),
+      );
+    }
+  });
+});
+
 describe("HTML report", () => {
   /** @type {import('../src/scan.js').ScanResult} */
   const scan = {
@@ -439,7 +785,9 @@ describe("HTML report", () => {
         path: "/home/someone/code/app",
         branch: "origin/main",
         prs: 1,
-        direct_commits_ignored: 0,
+        direct_commits_ignored: 3,
+        direct_commits_30d: 2,
+        direct_lines_30d: 40,
         warnings: ["git fetch failed (/home/someone/code/app) – scanned"],
       },
     ],
@@ -465,6 +813,15 @@ describe("HTML report", () => {
       JSON.parse(JSON.stringify({ ...scan, repos: [repo] })),
     );
     assert.equal(html.match(/<\/script>/g)?.length, 2);
+  });
+
+  test("the page's script carries the PR pace block's fixed labels", () => {
+    for (const label of [
+      "All scanned repos · 30 days to ",
+      "PR pace per week in each 30-day window, by end date",
+    ]) {
+      assert.ok(html.includes(label), label);
+    }
   });
 
   test("leaves repos' paths and warnings out of the embedded scan", () => {
@@ -505,7 +862,7 @@ describe("HTML report", () => {
       /<script[^>]+src=|<link\b(?![^>]*href="data:)|@import|url\(|fetch\(|XMLHttpRequest|import\(/,
     );
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-    assert.match(script, /function main\(scan\)/);
+    assert.match(script, /function main\(scan, shows\)/);
     assert.doesNotThrow(() => new Function(script));
   });
 });

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { LINGUIST_ATTRIBUTES, pathExcluder } from "./exclude.js";
 import { git } from "./git.js";
-import { latestNames } from "./report/client.js";
+import { latestNames, paceRange, rangeHolds } from "./report/client.js";
 import { findRepos, repoNames } from "./repos.js";
-import { formatInstant, zoneFormatter } from "./time.js";
+import { dayOf, formatInstant, zoneFormatter } from "./time.js";
 
 /**
  * @typedef {object} ScanOptions
@@ -28,6 +28,9 @@ import { formatInstant, zoneFormatter } from "./time.js";
  * @property {string | null} branch
  * @property {number} prs
  * @property {number} direct_commits_ignored
+ * @property {number} [direct_commits_30d] left out, like the lines below it,
+ * under --since or --until. A scan written before the fields has neither
+ * @property {number} [direct_lines_30d]
  * @property {string[]} warnings
  *
  * @typedef {object} PrResult
@@ -71,6 +74,8 @@ import { formatInstant, zoneFormatter } from "./time.js";
  *
  * @typedef {Commit & { method: 'squash' | 'merge', number: number, title: string, isRevert: boolean, revertedBy: string | null, agentEmail: string | null }} Pr
  *
+ * @typedef {{ sha: string, time: number, lines: number }} DirectCommit lines are those counted under the scan's exclusions
+ *
  * @typedef {{ name: string, email: string }} Identity
  */
 
@@ -81,8 +86,8 @@ export const VERSION = JSON.parse(
 
 const FIELD = "\x1f";
 const RECORD = "\x1e";
-const LOG_FORMAT = "%x1e%H%x1f%P%x1f%aN%x1f%aE%x1f%ct%x1f%B%x1f";
-const LOG_FIELDS = 6;
+const LOG_FORMAT = "%x1e%H%x1f%P%x1f%aN%x1f%aE%x1f%ct%x1f%D%x1f%B%x1f";
+const LOG_FIELDS = 7;
 const TIP_FORMAT = "%x1e%H%x1f%aN%x1f%aE%x1f%B";
 
 const BRANCH_CANDIDATES = [
@@ -180,7 +185,11 @@ function splitMessage(message) {
 }
 
 /**
- * Parses `git log -z --numstat` output in LOG_FORMAT. Binary files are dropped.
+ * Parses `git log -z --numstat` output in LOG_FORMAT. Binary files are dropped,
+ * and so are all of a shallow clone's oldest commit's, whose change can't be
+ * read: git shows it with no parent, marked "grafted", and every file in the
+ * repo as added. The log runs with `--decorate=full`, so a branch of that name
+ * shows as `refs/heads/grafted`.
  * @param {string} stdout
  * @returns {Commit[]}
  */
@@ -196,8 +205,9 @@ function parseLog(stdout) {
       fields.push(record.slice(start, end));
       start = end + 1;
     }
-    const [sha, parents, authorName, authorEmail, time, message] = fields;
-    const tokens = record.slice(start).split("\0");
+    const [sha, parents, authorName, authorEmail, time, refs, message] = fields;
+    const cutOff = parents === "" && refs.split(", ").includes("grafted");
+    const tokens = cutOff ? [] : record.slice(start).split("\0");
     /** @type {FileChange[]} */
     const files = [];
     for (let i = 0; i < tokens.length; i++) {
@@ -734,10 +744,13 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
     branch: null,
     prs: 0,
     direct_commits_ignored: 0,
+    ...(options.since === null && options.until === null
+      ? { direct_commits_30d: 0, direct_lines_30d: 0 }
+      : {}),
     warnings,
   };
-  /** @type {{ repo: RepoResult, prs: { time: number, result: PrResult }[], directShas: string[], defaultEmail: string | null }} */
-  const empty = { repo, prs: [], directShas: [], defaultEmail: null };
+  /** @type {{ repo: RepoResult, prs: { time: number, result: PrResult }[], direct: DirectCommit[], defaultEmail: string | null }} */
+  const empty = { repo, prs: [], direct: [], defaultEmail: null };
 
   // Every remote: the branch read is origin/* or a --branch on any remote.
   const fetched = options.fetch
@@ -763,6 +776,7 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
     "--diff-merges=first-parent",
     "--numstat",
     "-M",
+    "--decorate=full",
     `--format=${LOG_FORMAT}`,
     branch.ref,
     "--",
@@ -778,7 +792,7 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
   /** @type {Map<string, Pr>} */
   const prsBySha = new Map();
   /** @type {Commit[]} */
-  const direct = [];
+  const allDirect = [];
   for (const commit of commits) {
     const detected = classify(commit);
     if (detected) {
@@ -793,7 +807,7 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
       allPrs.push(pr);
       prsBySha.set(pr.sha, pr);
     } else {
-      direct.push(commit);
+      allDirect.push(commit);
     }
   }
   linkReverts(commits, prsBySha);
@@ -823,20 +837,25 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
     );
   }
 
-  const paths = [
-    ...new Set(prs.flatMap((pr) => pr.files.map((file) => file.path))),
-  ];
-  const linguist = linguistExcluded(repoPath, branch.ref, paths, warnings);
-  /** @param {string} path */
-  const isExcluded = (path) => excludePath(path) || linguist.has(path);
+  const direct = allDirect.filter(
+    (commit) =>
+      inRange(commit.time) &&
+      filter.matches(commit.authorName, commit.authorEmail),
+  );
 
-  const directShas = direct
-    .filter(
-      (commit) =>
-        inRange(commit.time) &&
-        filter.matches(commit.authorName, commit.authorEmail),
-    )
-    .map((commit) => commit.sha);
+  const paths = [
+    ...new Set(
+      [...prs, ...direct].flatMap((commit) =>
+        commit.files.map((file) => file.path),
+      ),
+    ),
+  ];
+  const excluded = linguistExcluded(repoPath, branch.ref, paths, warnings);
+  // Once per path, as the history of direct commits can hold many changes to
+  // each.
+  for (const path of paths) if (excludePath(path)) excluded.add(path);
+  /** @param {string} path */
+  const isExcluded = (path) => excluded.has(path);
 
   return {
     repo,
@@ -844,9 +863,31 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
       time: pr.time,
       result: toResult(pr, name, isExcluded, formatter),
     })),
-    directShas,
+    direct: direct.map(({ sha, time, files }) => {
+      const { added, removed } = countLines(files, isExcluded);
+      return { sha, time, lines: added + removed };
+    }),
     defaultEmail: filter.defaultEmail,
   };
+}
+
+/**
+ * @param {FileChange[]} files
+ * @param {(path: string) => boolean} isExcluded
+ */
+function countLines(files, isExcluded) {
+  let added = 0;
+  let removed = 0;
+  let excluded = 0;
+  for (const file of files) {
+    if (isExcluded(file.path)) {
+      excluded += file.added + file.removed;
+    } else {
+      added += file.added;
+      removed += file.removed;
+    }
+  }
+  return { added, removed, excluded };
 }
 
 /**
@@ -857,17 +898,7 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
  * @returns {PrResult}
  */
 function toResult(pr, repoName, isExcluded, formatter) {
-  let added = 0;
-  let removed = 0;
-  let excluded = 0;
-  for (const file of pr.files) {
-    if (isExcluded(file.path)) {
-      excluded += file.added + file.removed;
-    } else {
-      added += file.added;
-      removed += file.removed;
-    }
-  }
+  const { added, removed, excluded } = countLines(pr.files, isExcluded);
   const lines = added + removed;
   return {
     repo: repoName,
@@ -890,6 +921,29 @@ function toResult(pr, repoName, isExcluded, formatter) {
 }
 
 /**
+ * Adds up each repo's direct commits with counted lines in the 30 days to the
+ * run day, the window PR pace covers.
+ * @param {Iterable<DirectCommit & { repo: RepoResult }>} commits
+ * @param {number} now the scan's run time
+ * @param {Intl.DateTimeFormat} formatter
+ */
+function tallyDirect(commits, now, formatter) {
+  const holds = rangeHolds(paceRange(dayOf(now, formatter)), formatter);
+  for (const { repo, time, lines } of commits) {
+    if (
+      repo.direct_commits_30d === undefined ||
+      repo.direct_lines_30d === undefined ||
+      lines === 0 ||
+      !holds(time)
+    ) {
+      continue;
+    }
+    repo.direct_commits_30d++;
+    repo.direct_lines_30d += lines;
+  }
+}
+
+/**
  * @param {ScanOptions} options
  * @returns {ScanResult}
  */
@@ -908,13 +962,15 @@ export function scan(options) {
   const repos = [];
   /** @type {{ time: number, result: PrResult }[]} */
   const kept = [];
+  /** @type {Map<string, DirectCommit & { repo: RepoResult }>} */
+  const keptDirect = new Map();
   /** @type {Map<string, PrResult>} */
   const keptBySha = new Map();
   /** @type {Map<string, string>} */
   const defaultEmails = new Map();
 
   repoPaths.forEach((repoPath, i) => {
-    const { repo, prs, directShas, defaultEmail } = scanRepo(
+    const { repo, prs, direct, defaultEmail } = scanRepo(
       repoPath,
       names[i],
       options,
@@ -942,10 +998,16 @@ export function scan(options) {
       kept.push(pr);
       repo.prs++;
     }
-    for (const sha of directShas) {
-      if (seen.has(sha)) continue;
-      seen.set(sha, repo.name);
+    for (const commit of direct) {
+      if (seen.has(commit.sha)) {
+        // A later clone can read the change that a shallow one couldn't.
+        const first = keptDirect.get(commit.sha);
+        if (first && first.lines === 0) first.lines = commit.lines;
+        continue;
+      }
+      seen.set(commit.sha, repo.name);
       repo.direct_commits_ignored++;
+      keptDirect.set(commit.sha, { ...commit, repo });
     }
     for (const [owner, count] of duplicates) {
       repo.warnings.push(
@@ -962,9 +1024,14 @@ export function scan(options) {
       a.result.sha.localeCompare(b.result.sha),
   );
 
+  // One reading of the clock, so the direct commits' window ends on the run
+  // day that `generated_at` gives PR pace, even around midnight.
+  const now = options.now ?? Date.now();
+  tallyDirect(keptDirect.values(), now, formatter);
+
   return {
     version: VERSION,
-    generated_at: formatInstant(options.now ?? Date.now(), formatter),
+    generated_at: formatInstant(now, formatter),
     options: {
       authors: options.allAuthors
         ? []
