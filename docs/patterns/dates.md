@@ -9,6 +9,7 @@
 - Turn an instant into a day with `dayOf(ms, formatter)`, where the formatter is `zoneFormatter(timeZone)` – `Intl.DateTimeFormat` with an explicit `timeZone`. Build the formatter once and pass it in, as building one per call is slow on large scans
 - Do day arithmetic (`addDays`, `addMonths`, `periodOf`, `periodsBetween`) on the strings with `Date.UTC` and the `getUTC*` getters, where no zone applies
 - Turn a day back into an instant only with `startOfDay`, which finds the first instant on the day in zones whose clocks skip midnight
+- Test instants against a range of days with `rangeHolds` in `src/report/client.js`, which works out the range's two bounds once, rather than calling `dayOf` on each instant
 - Check input days with `isDay`, which rejects impossible dates such as 30th February
 
 **Anti-pattern.** Local-time getters (`getDate`, `getDay`, `getHours`) or `Date.parse` on a datetime without an offset. Both read the process's zone, so results change with `TZ`.
