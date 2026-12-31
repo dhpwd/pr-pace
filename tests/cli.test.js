@@ -344,6 +344,7 @@ describe("pace", () => {
     const fd = openSync(log, "w");
     spawnSync(process.execPath, [BIN, "pace", others.dir, pushed.dir], {
       stdio: ["ignore", fd, fd],
+      env: { ...process.env, TZ: "Europe/London" },
     });
     closeSync(fd);
     const [warning, after, line] = readFileSync(log, "utf8").split(/(?<=\n)/);

@@ -388,7 +388,8 @@ export function directCommitsText(repos, format) {
 
 /**
  * The report's direct-commits notice, or null when there's nothing to say.
- * Its PR lines are the Lines changed tile's on the "30 days" preset.
+ * `pace` says the same on stderr (`directCommitsLine` in src/pace.js). Its PR
+ * lines are the Lines changed tile's on the "30 days" preset.
  * @param {RepoResult[]} repos
  * @param {Row[]} rows
  * @param {string} today the scan's run day
@@ -1088,6 +1089,19 @@ export function drawChart(
 }
 
 /**
+ * Each bar's height as a fraction of the tallest. A dash has none, and nor
+ * does a figure that prints as 0.0.
+ * @param {PaceBar[]} bars
+ */
+export function paceBarHeights(bars) {
+  const paces = bars.map((bar) =>
+    bar.pace === null || Number(formatPace(bar.pace)) === 0 ? 0 : bar.pace,
+  );
+  const max = Math.max(...paces);
+  return paces.map((pace) => (pace === 0 ? 0 : pace / max));
+}
+
+/**
  * Draws the PR pace block's bars into `container`: each window's figure above
  * its bar and its end date below, on one scale from 0.
  * @param {string} ns the SVG namespace, from `svgNamespace`
@@ -1102,7 +1116,7 @@ export function drawPaceBars(ns, container, bars) {
   const plotHeight = 60;
   const baseline = plotTop + plotHeight;
   const height = baseline + 20;
-  const max = Math.max(...bars.map((bar) => bar.pace ?? 0));
+  const heights = paceBarHeights(bars);
   const figure = (/** @type {PaceBar} */ bar) =>
     bar.pace === null ? "–" : formatPace(bar.pace);
   const root = svg(ns, "svg", {
@@ -1142,8 +1156,8 @@ export function drawPaceBars(ns, container, bars) {
         dayLabel(bar.end, false),
       ]),
     );
-    if (bar.pace === null || bar.pace === 0) return;
-    const barHeight = (bar.pace / max) * plotHeight;
+    if (heights[i] === 0) return;
+    const barHeight = heights[i] * plotHeight;
     root.append(
       svg(ns, "path", {
         d: barPath(

@@ -64,12 +64,14 @@ export function git(cwd, args, options = {}) {
       error: `output too large to read (${/** @type {Error} */ (error).message})`,
     };
   }
-  if (result.error) {
-    if (/** @type {NodeJS.ErrnoException} */ (result.error).code === "ENOENT") {
-      throw new Error("git not found on PATH – install git and try again");
-    }
-    throw result.error;
+  const code = /** @type {NodeJS.ErrnoException | undefined} */ (result.error)
+    ?.code;
+  if (code === "ENOENT") {
+    throw new Error("git not found on PATH – install git and try again");
   }
+  // A git that rejects its options exits before reading a large input, which
+  // is EPIPE here. Its exit status and message still say why.
+  if (result.error && code !== "EPIPE") throw result.error;
   return {
     ok: result.status === 0,
     stdout: result.stdout,

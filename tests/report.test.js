@@ -11,6 +11,7 @@ import {
   metaLine,
   metrics,
   niceTicks,
+  paceBarHeights,
   paceBlock,
   paceCard,
   presetRange,
@@ -529,6 +530,20 @@ describe("PR pace block", () => {
     const exact = [on("2026-06-22", { is_revert: true }), on(TODAY)];
     assert.deepEqual(paces(exact), [null, null, 0, 0, 0, 7 / 30]);
     assert.deepEqual(paces([]), [null, null, null, null, null, 0]);
+  });
+
+  test("bars share one scale from 0 to the highest, with none for a dash or a figure that prints as 0.0", () => {
+    /** @param {(number | null)[]} values */
+    const heights = (values) =>
+      paceBarHeights(values.map((pace) => ({ end: TODAY, pace })));
+    assert.deepEqual(
+      heights([null, 0, 0.04, 2, 5, 10]),
+      [0, 0, 0, 0.2, 0.5, 1],
+    );
+    assert.deepEqual(
+      heights([null, null, null, 0, 0.02, 0.04]),
+      [0, 0, 0, 0, 0, 0],
+    );
   });
 
   test("the steady-pace range follows its formula, needing 20 PRs with lines", () => {

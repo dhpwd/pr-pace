@@ -86,8 +86,8 @@ export const VERSION = JSON.parse(
 
 const FIELD = "\x1f";
 const RECORD = "\x1e";
-const LOG_FORMAT = "%x1e%H%x1f%P%x1f%aN%x1f%aE%x1f%ct%x1f%B%x1f";
-const LOG_FIELDS = 6;
+const LOG_FORMAT = "%x1e%H%x1f%P%x1f%aN%x1f%aE%x1f%ct%x1f%D%x1f%B%x1f";
+const LOG_FIELDS = 7;
 const TIP_FORMAT = "%x1e%H%x1f%aN%x1f%aE%x1f%B";
 
 const BRANCH_CANDIDATES = [
@@ -185,7 +185,9 @@ function splitMessage(message) {
 }
 
 /**
- * Parses `git log -z --numstat` output in LOG_FORMAT. Binary files are dropped.
+ * Parses `git log -z --numstat` output in LOG_FORMAT. Binary files are dropped,
+ * and so are all of a shallow clone's oldest commit's: git shows it with no
+ * parent, marked "grafted", and every file in the repo as added.
  * @param {string} stdout
  * @returns {Commit[]}
  */
@@ -201,8 +203,9 @@ function parseLog(stdout) {
       fields.push(record.slice(start, end));
       start = end + 1;
     }
-    const [sha, parents, authorName, authorEmail, time, message] = fields;
-    const tokens = record.slice(start).split("\0");
+    const [sha, parents, authorName, authorEmail, time, refs, message] = fields;
+    const cutOff = parents === "" && refs.split(", ").includes("grafted");
+    const tokens = cutOff ? [] : record.slice(start).split("\0");
     /** @type {FileChange[]} */
     const files = [];
     for (let i = 0; i < tokens.length; i++) {

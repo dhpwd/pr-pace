@@ -93,7 +93,7 @@ pr-pace pace --from scan.json
 
 Pass `--author` once for each address you commit under, since any `--author` replaces the default. `pace` also takes `--depth`, `--branch` and `--fetch`, as `scan` does. It refuses `--since`, `--until` and `--include-docs`, so every line covers one person's last 30 days and counts lines the same way. It still accepts `--exclude` for generated code the default rules miss, and excluding files can only lower the figure. `--from <scan.json>` prints the line from a saved scan, counting back from the day the scan ran. It refuses a scan made by another major version of pr-pace, since that version counted the PRs and lines by its own rules.
 
-If you pushed commits straight to the default branch in those 30 days, `pace` says on stderr how many it left out, and their lines. That notice isn't part of the line you post.
+If you pushed commits straight to the default branch in those 30 days, `pace` says on stderr how many it left out, and their lines. Only commits with counted lines are in that notice, so one that changes nothing but docs isn't. The notice isn't part of the line you post.
 
 With `--all-authors`, `pace` prints a table of every author who merged a PR in the last 30 days, highest PR pace first, under a header line with the window and version. Each row's figures are the ones `--author <their email>` would print, as long as every scanned repo's `.mailmap` treats their addresses the same way. A row shows the author's email only where two rows share a name, which is how a person who commits under two addresses shows until the `.mailmap` of each scanned repo joins them (see [PRs opened by coding agents](#prs-opened-by-coding-agents) for an example). The table is for reading: each person posts the line `pace` prints for them. To print it from a saved scan, run `pace --from <scan.json> --all-authors` on a scan made with `scan --all-authors`.
 
@@ -117,9 +117,9 @@ pr-pace report ~/code --all-authors --open
 pr-pace report --from scan.json --out report.html
 ```
 
-For one person's scan, the report opens with a PR pace card, which the controls below it don't change. It shows PR pace for each of the last six 30-day windows, the latest change and, when the last two windows hold at least 20 PRs with counted lines between them, the range that about nine changes in ten would fall in at a steady pace. A change inside that range fits a steady pace. The newest figure is the one `pace` prints, so the card is left out with the options `pace` refuses or prints a table for: `--since`, `--until`, `--include-docs` and `--all-authors`.
+For one person's scan, the report opens with a PR pace card, which the controls below it don't change. It shows PR pace for each of the last six 30-day windows, and the change between the last two once your PR history covers both. Beside the change is the range that about nine changes in ten would fall in at a steady pace, which needs a figure above 0 in both windows and at least 20 PRs with counted lines between them, leaving out reverted ones. A change inside that range fits a steady pace. The newest figure is the one `pace` prints, so the card is left out with the options `pace` refuses or prints a table for: `--since`, `--until`, `--include-docs` and `--all-authors`.
 
-If you pushed commits straight to the default branch in those 30 days, the report says how many it left out and their lines, beside the lines changed in PRs. With `--since` or `--until` it doesn't.
+If you pushed commits with counted lines straight to the default branch in those 30 days, the report says how many it left out and their lines, beside the lines changed in PRs. The counts are each repo's `direct_commits_30d` and `direct_lines_30d` in the scan JSON. A scan with `--since` or `--until`, or one saved by a version before 1.4.0, doesn't hold them, so its report says nothing about direct commits.
 
 The split by author needs `--all-authors`, which counts every author's PRs for a team view.
 

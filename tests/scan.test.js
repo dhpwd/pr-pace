@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { git } from "../src/git.js";
 import { paceOf } from "../src/pace.js";
 import { repoNames } from "../src/repos.js";
 import { scan } from "../src/scan.js";
@@ -460,6 +461,33 @@ describe("direct commits in the 30 days to the run day", () => {
     assert.equal(paceOf(kolkata).today, "2026-10-18");
     assert.deepEqual(tallies(kolkata), [[1, 0, 0]]);
     assert.deepEqual(tallies(scanRepo(repo, { now })), [[1, 1, 1]]);
+  });
+
+  test("a shallow clone's oldest commit, which git shows adding every file, is left out", () => {
+    const repo = newRepo();
+    repo.commit("Initial commit", {
+      files: { "a.js": lines(500) },
+      date: "2026-10-01T10:00:00Z",
+    });
+    repo.squash(1, "Add a thing", {
+      files: { "b.js": lines(7) },
+      date: "2026-10-02T10:00:00Z",
+    });
+    repo.commit("Tweak config", {
+      files: { "c.js": lines(3) },
+      date: "2026-10-03T10:00:00Z",
+    });
+    /** @param {number} depth */
+    const shallow = (depth) => {
+      const dir = `${repo.dir}-depth-${depth}`;
+      repo.git("clone", "-q", `--depth=${depth}`, `file://${repo.dir}`, dir);
+      return tallies(scan(scanOptions([dir], { allAuthors: true })));
+    };
+    // The oldest is the direct commit itself, then the PR. Depth 4 is past the
+    // first commit, so nothing is cut off.
+    assert.deepEqual(shallow(1), [[1, 0, 0]]);
+    assert.deepEqual(shallow(2), [[2, 1, 3]]);
+    assert.deepEqual(shallow(4), [[2, 2, 503]]);
   });
 
   test("a commit in two clones counts once, a skipped repo has 0, and a scan with dates leaves both fields out", () => {
@@ -1719,6 +1747,16 @@ describe("JSON output", () => {
 });
 
 describe("git environment", () => {
+  test("a git that exits without reading a large input is a failed call, not an error that ends the scan", () => {
+    const repo = newRepo();
+    // As git before 2.40 rejects check-attr --source.
+    const result = git(repo.dir, ["check-attr", "--no-such-option"], {
+      input: "x".repeat(4_000_000),
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /no-such-option/);
+  });
+
   /**
    * Runs `run` with GIT_DIR at `repo`, as a linked worktree's hooks get it.
    * @template T
