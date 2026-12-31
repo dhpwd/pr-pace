@@ -186,8 +186,10 @@ function splitMessage(message) {
 
 /**
  * Parses `git log -z --numstat` output in LOG_FORMAT. Binary files are dropped,
- * and so are all of a shallow clone's oldest commit's: git shows it with no
- * parent, marked "grafted", and every file in the repo as added.
+ * and so are all of a shallow clone's oldest commit's, whose change can't be
+ * read: git shows it with no parent, marked "grafted", and every file in the
+ * repo as added. The log runs with `--decorate=full`, so a branch of that name
+ * shows as `refs/heads/grafted`.
  * @param {string} stdout
  * @returns {Commit[]}
  */
@@ -774,6 +776,7 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
     "--diff-merges=first-parent",
     "--numstat",
     "-M",
+    "--decorate=full",
     `--format=${LOG_FORMAT}`,
     branch.ref,
     "--",
@@ -920,7 +923,7 @@ function toResult(pr, repoName, isExcluded, formatter) {
 /**
  * Adds up each repo's direct commits with counted lines in the 30 days to the
  * run day, the window PR pace covers.
- * @param {(DirectCommit & { repo: RepoResult })[]} commits
+ * @param {Iterable<DirectCommit & { repo: RepoResult }>} commits
  * @param {number} now the scan's run time
  * @param {Intl.DateTimeFormat} formatter
  */
@@ -959,8 +962,8 @@ export function scan(options) {
   const repos = [];
   /** @type {{ time: number, result: PrResult }[]} */
   const kept = [];
-  /** @type {(DirectCommit & { repo: RepoResult })[]} */
-  const keptDirect = [];
+  /** @type {Map<string, DirectCommit & { repo: RepoResult }>} */
+  const keptDirect = new Map();
   /** @type {Map<string, PrResult>} */
   const keptBySha = new Map();
   /** @type {Map<string, string>} */
@@ -996,10 +999,15 @@ export function scan(options) {
       repo.prs++;
     }
     for (const commit of direct) {
-      if (seen.has(commit.sha)) continue;
+      if (seen.has(commit.sha)) {
+        // A later clone can read the change that a shallow one couldn't.
+        const first = keptDirect.get(commit.sha);
+        if (first && first.lines === 0) first.lines = commit.lines;
+        continue;
+      }
       seen.set(commit.sha, repo.name);
       repo.direct_commits_ignored++;
-      keptDirect.push({ ...commit, repo });
+      keptDirect.set(commit.sha, { ...commit, repo });
     }
     for (const [owner, count] of duplicates) {
       repo.warnings.push(
@@ -1019,7 +1027,7 @@ export function scan(options) {
   // One reading of the clock, so the direct commits' window ends on the run
   // day that `generated_at` gives PR pace, even around midnight.
   const now = options.now ?? Date.now();
-  tallyDirect(keptDirect, now, formatter);
+  tallyDirect(keptDirect.values(), now, formatter);
 
   return {
     version: VERSION,

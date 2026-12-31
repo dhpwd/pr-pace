@@ -477,17 +477,36 @@ describe("direct commits in the 30 days to the run day", () => {
       files: { "c.js": lines(3) },
       date: "2026-10-03T10:00:00Z",
     });
+    // A branch named as git marks the cut-off commit changes nothing.
+    repo.git("branch", "grafted", "HEAD~2");
+    /** @param {string[]} dirs */
+    const scanned = (dirs) =>
+      tallies(scan(scanOptions(dirs, { allAuthors: true })));
     /** @param {number} depth */
-    const shallow = (depth) => {
+    const clone = (depth) => {
       const dir = `${repo.dir}-depth-${depth}`;
       repo.git("clone", "-q", `--depth=${depth}`, `file://${repo.dir}`, dir);
-      return tallies(scan(scanOptions([dir], { allAuthors: true })));
+      return dir;
     };
+    /** @param {number} depth */
+    const shallow = (depth) => scanned([clone(depth)]);
     // The oldest is the direct commit itself, then the PR. Depth 4 is past the
     // first commit, so nothing is cut off.
     assert.deepEqual(shallow(1), [[1, 0, 0]]);
     assert.deepEqual(shallow(2), [[2, 1, 3]]);
     assert.deepEqual(shallow(4), [[2, 2, 503]]);
+    assert.deepEqual(scanned([repo.dir]), [[2, 2, 503]]);
+
+    // Beside a full clone its lines are counted, whichever is scanned first.
+    const cut = `${repo.dir}-depth-1`;
+    assert.deepEqual(scanned([cut, repo.dir]), [
+      [1, 1, 3],
+      [1, 1, 500],
+    ]);
+    assert.deepEqual(scanned([repo.dir, cut]), [
+      [2, 2, 503],
+      [0, 0, 0],
+    ]);
   });
 
   test("a commit in two clones counts once, a skipped repo has 0, and a scan with dates leaves both fields out", () => {
