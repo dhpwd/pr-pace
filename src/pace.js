@@ -83,8 +83,20 @@ export function isScanVersion(scanVersion) {
  * whichever version runs it.
  * @param {string | undefined} scanVersion
  */
-export function scanMajorOf(scanVersion) {
+function scanMajorOf(scanVersion) {
   return scanVersion === undefined ? "1" : majorOf(scanVersion);
+}
+
+/**
+ * Whether the running version's major wrote a saved scan, so its PRs and lines
+ * were counted by the same rules.
+ * @param {unknown} scanVersion
+ * @param {string} version the running package version
+ */
+export function isSameMajor(scanVersion, version) {
+  return (
+    isScanVersion(scanVersion) && scanMajorOf(scanVersion) === majorOf(version)
+  );
 }
 
 /**
@@ -96,10 +108,35 @@ export function scanMajorOf(scanVersion) {
  * @returns {string | null}
  */
 export function versionRefusal(file, scanVersion, version) {
+  if (isSameMajor(scanVersion, version)) return null;
   const major = scanMajorOf(scanVersion);
-  if (major === majorOf(version)) return null;
   const scanned = scanVersion ?? "1.0.x, before scans recorded their version";
   return `${file} was scanned with pr-pace ${scanned}, and this is pr-pace ${version} – a PR pace line must come from one major version's rules, so run pr-pace pace afresh, or print it with that version: npx pr-pace@${major} pace --from ${file}`;
+}
+
+/**
+ * Why `pace --from` refuses a saved scan for the options it was run with,
+ * worded to follow the file's name, or null when it takes the scan. The
+ * report's PR pace block shows for the scans this takes for one person
+ * (`renderReport` in src/report.js).
+ * @param {import('./scan.js').ScanResult['options']} options
+ * @param {boolean} allAuthors whether `--all-authors` was passed
+ * @returns {string | null}
+ */
+export function optionsRefusal(options, allAuthors) {
+  if (options.since !== null || options.until !== null) {
+    return "was scanned with --since or --until, and PR pace always covers the 30 days to the day the scan ran – pass a scan run without them, or drop --from to scan afresh";
+  }
+  if (options.all_authors && !allAuthors) {
+    return "was scanned with --all-authors – pass --all-authors to print a row per author, or pass a scan of one person's PRs";
+  }
+  if (!options.all_authors && allAuthors) {
+    return "was scanned for one person, so it can't give a row per author – drop --all-authors, or drop --from to scan afresh";
+  }
+  if (options.include_docs) {
+    return "was scanned with --include-docs, and every PR pace line counts lines the same way – pass a scan run without it, or drop --from to scan afresh";
+  }
+  return null;
 }
 
 /**

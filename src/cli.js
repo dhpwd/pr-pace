@@ -6,6 +6,7 @@ import {
   authorPaceLines,
   directCommitsLine,
   isScanVersion,
+  optionsRefusal,
   paceLine,
   paceOf,
   versionRefusal,
@@ -420,26 +421,8 @@ function runPace(values, positionals) {
     if (!isScanVersion(version)) throw notAScan(file);
     const refusal = versionRefusal(file, version, VERSION);
     if (refusal !== null) throw new Error(refusal);
-    if (options.since !== null || options.until !== null) {
-      throw new Error(
-        `${file} was scanned with --since or --until, and PR pace always covers the 30 days to the day the scan ran – pass a scan run without them, or drop --from to scan afresh`,
-      );
-    }
-    if (options.all_authors && !values["all-authors"]) {
-      throw new Error(
-        `${file} was scanned with --all-authors – pass --all-authors to print a row per author, or pass a scan of one person's PRs`,
-      );
-    }
-    if (!options.all_authors && values["all-authors"]) {
-      throw new Error(
-        `${file} was scanned for one person, so it can't give a row per author – drop --all-authors, or drop --from to scan afresh`,
-      );
-    }
-    if (options.include_docs) {
-      throw new Error(
-        `${file} was scanned with --include-docs, and every PR pace line counts lines the same way – pass a scan run without it, or drop --from to scan afresh`,
-      );
-    }
+    const why = optionsRefusal(options, Boolean(values["all-authors"]));
+    if (why !== null) throw new Error(`${file} ${why}`);
   } else {
     if (values.since !== undefined || values.until !== undefined) {
       throw new Error(

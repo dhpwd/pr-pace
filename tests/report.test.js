@@ -437,15 +437,6 @@ describe("PR pace block", () => {
     "Too few PRs in these 60 days to say what a steady pace would give.";
   const TOO_LITTLE_HISTORY =
     "Not enough PR history to compare with the previous 30 days.";
-  // The last day of each window, oldest first.
-  const ENDS = [
-    "2026-05-22",
-    "2026-06-21",
-    "2026-07-21",
-    "2026-08-20",
-    "2026-09-19",
-    TODAY,
-  ];
 
   /**
    * @param {string} day
@@ -504,12 +495,12 @@ describe("PR pace block", () => {
       on(TODAY),
     ];
     assert.deepEqual(block(rows).bars, [
-      { end: ENDS[0], pace: (2 * 7) / 30 },
-      { end: ENDS[1], pace: (1 * 7) / 30 },
-      { end: ENDS[2], pace: 0 },
-      { end: ENDS[3], pace: 0 },
-      { end: ENDS[4], pace: (2 * 7) / 30 },
-      { end: ENDS[5], pace: (4 * 7) / 30 },
+      { end: "2026-05-22", pace: (2 * 7) / 30 },
+      { end: "2026-06-21", pace: (1 * 7) / 30 },
+      { end: "2026-07-21", pace: 0 },
+      { end: "2026-08-20", pace: 0 },
+      { end: "2026-09-19", pace: (2 * 7) / 30 },
+      { end: TODAY, pace: (4 * 7) / 30 },
     ]);
   });
 
@@ -541,7 +532,9 @@ describe("PR pace block", () => {
   });
 
   test("the steady-pace range follows its formula, needing 20 PRs with lines", () => {
-    const rounded = (/** @type {{ lines: number }[]} */ prs) => {
+    const rounded = (
+      /** @type {import('../src/report/client.js').Row[]} */ prs,
+    ) => {
       const range = steadyRange(prs);
       return range && [range.low.toFixed(3), range.high.toFixed(3)];
     };
@@ -632,16 +625,25 @@ describe("PR pace block", () => {
   });
 
   /**
+   * What `renderReport` tells the page the card may show.
    * @param {import('../src/scan.js').ScanResult} scan
-   * @param {boolean} [sameMajor]
    */
-  const card = (scan, sameMajor = true) =>
+  const shows = (scan) => {
+    const call = /^main\(.*\), (\{.*\})\);$/m.exec(renderReport(scan));
+    assert.ok(call);
+    return JSON.parse(call[1]);
+  };
+  /**
+   * The card as the page works it out.
+   * @param {import('../src/scan.js').ScanResult} scan
+   */
+  const card = (scan) =>
     paceCard(
       scan,
       /** @type {import('../src/report/client.js').Row[]} */ (scan.prs),
       TODAY,
       UTC,
-      sameMajor,
+      shows(scan),
     );
   const TWELVE = { direct_commits_30d: 12, direct_lines_30d: 3400 };
 
@@ -713,27 +715,25 @@ describe("PR pace block", () => {
         { block: null, notice: null },
       );
     }
-    assert.deepEqual(card(scan, false), { block: null, notice: null });
   });
 
-  test("the report tells the page whether the running major version wrote the scan", () => {
-    const { version: _, ...unversioned } = scanOf([on(TODAY)], [TWELVE]);
+  test("another major's scan, or one with a malformed version, gets neither the block nor the notice", () => {
+    const scan = scanOf([on(TODAY)], [TWELVE]);
     const major = Number(PKG.version.split(".")[0]);
     /** @param {unknown} version */
-    const sameMajor = (version) =>
-      / main\(JSON\.parse\(.*\), (true|false)\);/.exec(
-        renderReport({
-          ...unversioned,
-          ...(version === undefined
-            ? {}
-            : { version: /** @type {string} */ (version) }),
-        }).replaceAll("\n", " "),
-      )?.[1];
-    // A scan without a version is major 1's.
-    assert.equal(sameMajor(undefined), String(major === 1));
-    assert.equal(sameMajor(PKG.version), "true");
-    assert.equal(sameMajor(`${major}.99.0`), "true");
-    for (const other of [
+    const under = (version) =>
+      card({ ...scan, version: /** @type {string} */ (version) });
+    for (const version of [
+      PKG.version,
+      `${major}.99.0`,
+      // A scan without a version is major 1's.
+      ...(major === 1 ? [undefined] : []),
+    ]) {
+      const { block, notice } = under(version);
+      assert.ok(block, String(version));
+      assert.ok(notice, String(version));
+    }
+    for (const version of [
       `${major + 1}.0.0`,
       `${major - 1}.2.3`,
       `v${PKG.version}`,
@@ -742,7 +742,11 @@ describe("PR pace block", () => {
       "",
       null,
     ]) {
-      assert.equal(sameMajor(other), "false", String(other));
+      assert.deepEqual(
+        under(version),
+        { block: null, notice: null },
+        String(version),
+      );
     }
   });
 });
@@ -798,9 +802,8 @@ describe("HTML report", () => {
 
   test("the page's script carries the PR pace block's fixed labels", () => {
     for (const label of [
-      '["PR pace"]',
-      "`All scanned repos · 30 days to ${dayLabel(today, true)}`",
-      '"PR pace per week in each 30-day window, by end date"',
+      "All scanned repos · 30 days to ",
+      "PR pace per week in each 30-day window, by end date",
     ]) {
       assert.ok(html.includes(label), label);
     }
@@ -844,7 +847,7 @@ describe("HTML report", () => {
       /<script[^>]+src=|<link\b(?![^>]*href="data:)|@import|url\(|fetch\(|XMLHttpRequest|import\(/,
     );
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-    assert.match(script, /function main\(scan, sameMajor\)/);
+    assert.match(script, /function main\(scan, shows\)/);
     assert.doesNotThrow(() => new Function(script));
   });
 });

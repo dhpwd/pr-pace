@@ -74,7 +74,7 @@ export function medianLines(rows) {
 
 /**
  * Totals over the counted PRs: revert PRs are left out of every figure.
- * @param {Row[]} rows
+ * @param {Pick<Row, "is_revert" | "reverted_by" | "lines">[]} rows
  * @returns {Totals}
  */
 export function totalsOf(rows) {
@@ -206,7 +206,7 @@ export function metrics() {
  */
 export function presetRange(preset, bounds) {
   const to = bounds.generatedDay;
-  if (preset === "30d") return { from: addDays(to, -29), to };
+  if (preset === "30d") return paceRange(to);
   if (preset === "90d") return { from: addDays(to, -89), to };
   if (preset === "12m") return { from: addDays(addMonths(to, -12), 1), to };
   return { from: bounds.firstDay, to: bounds.endDay };
@@ -223,17 +223,22 @@ export function previousRange(range) {
 }
 
 /**
- * The 30 days to `today`: the report's "30 days" preset, so PR pace, the
- * direct-commits figures and the preset cover the same days.
+ * The 30 days to `today`, which PR pace, the direct-commits figures and the
+ * report's "30 days" preset all cover.
  * @param {string} today the scan's run day
  * @returns {Range}
  */
 export function paceRange(today) {
-  return presetRange("30d", {
-    generatedDay: today,
-    firstDay: today,
-    endDay: today,
-  });
+  return { from: addDays(today, -29), to: today };
+}
+
+/**
+ * The rows merged in `range`, first and last day included.
+ * @param {Row[]} rows
+ * @param {Range} range
+ */
+export function rowsIn(rows, range) {
+  return rows.filter((row) => row.day >= range.from && row.day <= range.to);
 }
 
 /**
@@ -295,14 +300,13 @@ export function formatPace(pace) {
  * The central 90% range for the ratio of two windows' PR pace at a steady
  * pace, or null below the 20 PRs it needs – see "PR pace block" in
  * docs/specs/v1.md.
- * @param {{ lines: number }[]} prs the PRs PR pace counts in both windows
+ * @param {PrResult[]} prs the PRs PR pace counts in both windows
  * @returns {{ low: number, high: number } | null}
  */
 export function steadyRange(prs) {
   const sized = prs.filter((pr) => pr.lines > 0);
   if (sized.length < 20) return null;
-  const lines = sized.reduce((sum, pr) => sum + pr.lines, 0);
-  const weighted = sized.reduce((sum, pr) => sum + weightOf(pr.lines), 0);
+  const { lines, weighted } = totalsOf(sized);
   const spread = (1.645 * 2 * Math.sqrt(lines / 100)) / weighted;
   return { low: Math.exp(-spread), high: Math.exp(spread) };
 }
@@ -392,12 +396,9 @@ export function directCommitsText(repos, format) {
  * @returns {string | null}
  */
 export function directNotice(repos, rows, today, inBlock) {
-  const direct = directCommitsText(repos, (n) => formatNumber(n));
+  const direct = directCommitsText(repos, formatNumber);
   if (direct === null) return null;
-  const { from, to } = paceRange(today);
-  const { lines } = totalsOf(
-    rows.filter((row) => row.day >= from && row.day <= to),
-  );
+  const { lines } = totalsOf(rowsIn(rows, paceRange(today)));
   const days = inBlock
     ? "these 30 days"
     : `the 30 days to ${dayLabel(today, true)}`;
@@ -405,24 +406,20 @@ export function directNotice(repos, rows, today, inBlock) {
 }
 
 /**
- * What the PR pace card shows. The block needs a scan `pace --from` takes for
- * one person (`runPace` in src/cli.js), and another major's scan gets no
- * notice either, as its figures follow that version's rules.
+ * What the PR pace card shows.
  * @param {ScanResult} scan
  * @param {Row[]} rows
  * @param {string} today the scan's run day
  * @param {Intl.DateTimeFormat} formatter
- * @param {boolean} sameMajor whether the running major version wrote the scan
+ * @param {{ block: boolean, notice: boolean }} shows which of the two this scan may have
  * @returns {{ block: PaceBlock | null, notice: string | null }}
  */
-export function paceCard(scan, rows, today, formatter, sameMajor) {
-  if (!sameMajor) return { block: null, notice: null };
-  const { since, until, include_docs, all_authors } = scan.options;
-  const onePerson =
-    since === null && until === null && !include_docs && !all_authors;
+export function paceCard(scan, rows, today, formatter, shows) {
   return {
-    block: onePerson ? paceBlock(rows, today, formatter) : null,
-    notice: directNotice(scan.repos, rows, today, onePerson),
+    block: shows.block ? paceBlock(rows, today, formatter) : null,
+    notice: shows.notice
+      ? directNotice(scan.repos, rows, today, shows.block)
+      : null,
   };
 }
 
@@ -692,12 +689,14 @@ export function svgNamespace() {
  * @param {string} ns the SVG namespace, from `svgNamespace`
  * @param {string} tag
  * @param {Record<string, string | number>} [attrs]
+ * @param {(Node | string)[]} [children]
  */
-export function svg(ns, tag, attrs = {}) {
+export function svg(ns, tag, attrs = {}, children = []) {
   const node = document.createElementNS(ns, tag);
   for (const [name, value] of Object.entries(attrs)) {
     node.setAttribute(name, String(value));
   }
+  node.append(...children);
   return node;
 }
 
@@ -1118,21 +1117,18 @@ export function drawPaceBars(ns, container, bars) {
     const left = i * slot;
     const centre = left + slot / 2;
     const latest = i === bars.length - 1;
-    const value = svg(ns, "text", {
-      class: latest ? "pace-figure latest" : "pace-figure",
-      x: centre,
-      y: 12,
-      "text-anchor": "middle",
-    });
-    value.textContent = figure(bar);
-    const date = svg(ns, "text", {
-      x: centre,
-      y: height - 4,
-      "text-anchor": "middle",
-    });
-    date.textContent = dayLabel(bar.end, false);
     root.append(
-      value,
+      svg(
+        ns,
+        "text",
+        {
+          class: latest ? "pace-figure latest" : "pace-figure",
+          x: centre,
+          y: 12,
+          "text-anchor": "middle",
+        },
+        [figure(bar)],
+      ),
       svg(ns, "line", {
         x1: left + 3,
         x2: left + slot - 3,
@@ -1142,7 +1138,9 @@ export function drawPaceBars(ns, container, bars) {
         "stroke-width": 1,
         "shape-rendering": "crispEdges",
       }),
-      date,
+      svg(ns, "text", { x: centre, y: height - 4, "text-anchor": "middle" }, [
+        dayLabel(bar.end, false),
+      ]),
     );
     if (bar.pace === null || bar.pace === 0) return;
     const barHeight = (bar.pace / max) * plotHeight;
@@ -1164,20 +1162,21 @@ export function drawPaceBars(ns, container, bars) {
 
 /**
  * Fills the PR pace card, or leaves it hidden when it has nothing to show.
+ * @param {string} ns the SVG namespace, from `svgNamespace`
  * @param {{ block: PaceBlock | null, notice: string | null }} card
  * @param {string} today the scan's run day
- * @returns {HTMLElement | null} where the block's bars go
+ * @returns {() => void} redraws the block's bars to the card's width
  */
-export function drawPaceCard({ block, notice }, today) {
+export function drawPaceCard(ns, { block, notice }, today) {
   const section = byId("pace");
-  if (block === null && notice === null) return null;
+  if (block === null && notice === null) return () => {};
   section.hidden = false;
   const noticeLine =
     notice === null ? [] : [h("p", { class: "note pace-notice" }, [notice])];
   if (block === null) {
     section.setAttribute("aria-label", "Direct commits not counted");
     section.append(...noticeLine);
-    return null;
+    return () => {};
   }
   section.setAttribute(
     "aria-label",
@@ -1214,7 +1213,9 @@ export function drawPaceCard({ block, notice }, today) {
       ...noticeLine,
     ]),
   );
-  return chart;
+  const drawBars = () => drawPaceBars(ns, chart, block.bars);
+  drawBars();
+  return drawBars;
 }
 
 /**
@@ -1383,10 +1384,10 @@ export function metaLine(scan, generatedDay) {
 
 /**
  * @param {ScanResult} scan
- * @param {boolean} sameMajor whether the running major version wrote the
- * scan, which the page can't tell itself
+ * @param {{ block: boolean, notice: boolean }} shows what the PR pace card may
+ * show, which `renderReport` in src/report.js decides
  */
-export function main(scan, sameMajor) {
+export function main(scan, shows) {
   const ns = svgNamespace();
   addTabIcon(ns);
   const formatter = zoneFormatter(scan.options.timezone || "UTC");
@@ -1453,14 +1454,11 @@ export function main(scan, sameMajor) {
 
   byId("meta").textContent = metaLine(scan, generatedDay);
   // The controls don't change this card, so only a resize redraws its bars.
-  const card = paceCard(scan, rows, generatedDay, formatter, sameMajor);
-  const paceChart = drawPaceCard(card, generatedDay);
-  const drawPace = () => {
-    if (card.block && paceChart) {
-      drawPaceBars(ns, paceChart, card.block.bars);
-    }
-  };
-  drawPace();
+  const redrawPace = drawPaceCard(
+    ns,
+    paceCard(scan, rows, generatedDay, formatter, shows),
+    generatedDay,
+  );
 
   /**
    * @param {string} id
@@ -1635,9 +1633,7 @@ export function main(scan, sameMajor) {
       `Repos (${repoNames.length - repoNames.filter((name) => hidden.has(name)).length} of ${repoNames.length})`;
 
     const visible = rows.filter((row) => !hidden.has(row.repo));
-    const inRange = (/** @type {Range} */ r) =>
-      visible.filter((row) => row.day >= r.from && row.day <= r.to);
-    const current = inRange(range);
+    const current = rowsIn(visible, range);
 
     const prev = view.preset === "all" ? null : previousRange(range);
     const comparable =
@@ -1652,7 +1648,7 @@ export function main(scan, sameMajor) {
             : `previous ${daysBetween(range.from, range.to) + 1} days`;
     drawTiles(
       totalsOf(current),
-      comparable && prev ? totalsOf(inRange(prev)) : null,
+      comparable && prev ? totalsOf(rowsIn(visible, prev)) : null,
       lengthLabel,
     );
 
@@ -1715,7 +1711,7 @@ export function main(scan, sameMajor) {
     pending = true;
     requestAnimationFrame(() => {
       pending = false;
-      drawPace();
+      redrawPace();
       drawChartAndDetails();
     });
   });

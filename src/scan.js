@@ -844,9 +844,12 @@ function scanRepo(repoPath, name, options, excludePath, formatter) {
       ),
     ),
   ];
-  const linguist = linguistExcluded(repoPath, branch.ref, paths, warnings);
+  const excluded = linguistExcluded(repoPath, branch.ref, paths, warnings);
+  // Once per path, as the history of direct commits can hold many changes to
+  // each.
+  for (const path of paths) if (excludePath(path)) excluded.add(path);
   /** @param {string} path */
-  const isExcluded = (path) => excludePath(path) || linguist.has(path);
+  const isExcluded = (path) => excluded.has(path);
 
   return {
     repo,
